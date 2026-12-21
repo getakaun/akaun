@@ -221,7 +221,13 @@ export function getQuotation(db: Db, id: number) {
 		.orderBy(asc(quotationLines.sortOrder))
 		.all();
 
-	return { ...row, lines, isExpired: deriveExpired(row), ...revisionLinks(db, row) };
+	return {
+		...row,
+		documentTotalMinor: toMinor(row.total, 1),
+		lines,
+		isExpired: deriveExpired(row),
+		...revisionLinks(db, row)
+	};
 }
 
 /**

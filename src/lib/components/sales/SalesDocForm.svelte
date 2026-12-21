@@ -226,6 +226,7 @@
 		// What a sealed document could be blocked on is fixed, and was fine when sent.
 		if (sealed) return null;
 		if (kind === 'quotation' && depositKind !== 'none') {
+			if (depositBalanceDue && depositBalanceDue < issueDate) return 'The balance date cannot be before the quotation date.';
 			const deposit = parseMinor(depositValue);
 			if (currency !== mainCurrency()) return 'Use the book currency for a refundable deposit.';
 			if (!deposit.ok || deposit.minor <= 0 || (depositKind === 'percent' && deposit.minor > 10_000))
@@ -431,24 +432,31 @@
 
 {#if kind === 'quotation' && !sealed}
 	<section class="detail-card">
-		<div class="detail-card-head"><span class="detail-card-title">Refundable deposit</span></div>
-		<label class="field">
-			<span class="field-label">Deposit required</span>
-			<select bind:value={depositKind} class="h-9 rounded-md border bg-card px-2">
-				<option value="none">No deposit</option>
-				<option value="percent">Percentage</option>
-				<option value="fixed">Fixed amount</option>
-			</select>
-		</label>
+		<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
+		<div class="field">
+			<span class="field-label" id={id('deposit-type')}>Refundable deposit</span>
+			<div class="seg sm term-chips" role="group" aria-labelledby={id('deposit-type')}>
+				{#each [{ value: 'none', label: 'None' }, { value: 'percent', label: 'Percentage' }, { value: 'fixed', label: 'Fixed amount' }] as option (option.value)}
+					<button type="button" class="seg-btn" class:active={depositKind === option.value}
+						aria-pressed={depositKind === option.value}
+						onclick={() => (depositKind = option.value as typeof depositKind)}>{option.label}</button>
+				{/each}
+			</div>
+		</div>
 		{#if depositKind !== 'none'}
-			<label class="field">
-				<span class="field-label">{depositKind === 'percent' ? 'Deposit percentage' : 'Deposit amount (' + currency + ')'}</span>
-				<Input inputmode="decimal" bind:value={depositValue} />
-			</label>
-			<label class="field">
-				<span class="field-label">Balance due date (leave blank for delivery)</span>
-				<Input type="date" bind:value={depositBalanceDue} />
-			</label>
+			<div class="field-grid field">
+				<div>
+					<label class="field-label" for={id('deposit-value')}>
+						{depositKind === 'percent' ? 'Deposit (%)' : 'Deposit (' + currency + ')'}
+					</label>
+					<Input id={id('deposit-value')} inputmode="decimal" bind:value={depositValue} />
+				</div>
+				<div>
+					<span class="field-label" id={id('deposit-due')}>Balance due</span>
+					<DatePicker name="depositBalanceDue" bind:value={depositBalanceDue} min={issueDate}
+						labelledBy={id('deposit-due')} placeholder="On delivery" clearable clearLabel="Set balance due on delivery" />
+				</div>
+			</div>
 		{/if}
 	</section>
 {/if}

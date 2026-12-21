@@ -31,6 +31,7 @@
     disabled = false,
     disabledReason = "",
     bare = false,
+    popoverClass = undefined,
   }: {
     /** The shortlist: the accounts this side would sensibly be. */
     accounts: AccountView[];
@@ -51,6 +52,7 @@
      * Every rule about *what* is offered stays here — there is one picker.
      */
     bare?: boolean;
+    popoverClass?: string;
   } = $props();
 
   // Each side offers the accounts it would sensibly be — categories for what a
@@ -143,7 +145,7 @@
           {selected ? accountLabel(selected) : "Select account"}
         {/if}
       </Select.Trigger>
-      <Select.Content>
+      <Select.Content class={popoverClass}>
         {#if !required}
           <Select.Item
             value={NONE_VALUE}

@@ -4,7 +4,7 @@
   import RecordAssets from '$lib/components/assets/RecordAssets.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Ban, ChevronRight, FileText, Scale, Undo2, Users } from '@lucide/svelte';
+	import { Ban, ChevronRight, FileText, Receipt, Scale, Undo2, Users } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -423,7 +423,9 @@
 			<span class="detail-hero-amount">{formatMinor(record.amountMinor)}</span>
 			<!-- Moving money between two accounts you hold owes nobody anything, so
 			     "paid" is not a state it can be in (FR-007). -->
-			{#if record.kind !== LedgerRecordKind.Transfer || inVoidPair}
+			{#if data.advance?.kind === 'receipt' && !inVoidPair}
+				<StatusBadge status="received" />
+			{:else if (!data.advance && record.kind !== LedgerRecordKind.Transfer) || inVoidPair}
 				<StatusBadge status={statusLabelFor(record)} />
 				{#if record.outstandingMinor > 0 && !inVoidPair}
 					<span class="detail-hero-note">
@@ -558,44 +560,63 @@
 
 		<PaymentReceipt recordId={record.id} receipt={data.receipt} canIssue={data.canIssueReceipt} voided={inVoidPair} />
 		{#if data.advance}
-			<section class="detail-card">
-				<div class="detail-card-head"><span class="detail-card-title">Customer advance</span></div>
-				{#if data.advance.balance}
-					{@const balance = data.advance.balance}
-					<p>Received {formatMinor(balance.receivedMinor)}</p>
-					<p>Applied {formatMinor(balance.appliedMinor)}</p>
-					<p>Refunded {formatMinor(balance.refundedMinor)}</p>
-					<p>Available {formatMinor(balance.unappliedMinor)}</p>
-					{#each balance.activity as entry (entry.recordId)}
-						<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(entry.recordId) })}>
-							{entry.kind === 'application' ? 'Application' : 'Refund'} · {formatMinor(entry.amountMinor)}
-						</a></p>
-					{/each}
-					{#if data.perms.add && balance.unappliedMinor > 0}
-						<CustomerAdvanceAction kind="refund" recordId={record.id}
-							maxMinor={balance.unappliedMinor} accounts={data.accounts} />
+			{@const advance = data.advance}
+			{@const canRefund = data.perms.add && (advance.balance?.unappliedMinor ?? 0) > 0}
+			{@const canLink = advance.linkableQuotes && advance.balance && advance.balance.appliedMinor === 0 &&
+				advance.balance.unappliedMinor > 0 && (advance.quoteId || advance.linkableQuotes.length)}
+			{@const canReverse = !inVoidPair && !periodClosed && data.perms.add &&
+				(advance.kind === 'application' ? data.perms.correctAllocations || data.perms.delete : data.perms.void)}
+			{#if advance.balance || advance.quoteId || advance.advanceRecordId || advance.invoiceId || canReverse}
+				<section class="detail-card">
+					<div class="detail-card-head"><span class="detail-card-title">Customer advance</span></div>
+					{#if advance.balance}
+						<div class="detail-list">
+							<div class="detail-row"><span class="detail-key">Applied</span><span class="detail-val num text-right">{formatMinor(advance.balance.appliedMinor)}</span></div>
+							<div class="detail-row"><span class="detail-key">Refunded</span><span class="detail-val num text-right">{formatMinor(advance.balance.refundedMinor)}</span></div>
+							<div class="detail-row"><span class="detail-key">Available</span><span class="detail-val num strong text-right">{formatMinor(advance.balance.unappliedMinor)}</span></div>
+						</div>
 					{/if}
-				{/if}
-				{#if data.advance.linkableQuotes && data.advance.balance && data.advance.balance.appliedMinor === 0 &&
-					data.advance.balance.unappliedMinor > 0 && (data.advance.quoteId || data.advance.linkableQuotes.length)}
-					<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={data.advance.quoteId}
-						quotes={data.advance.linkableQuotes} />
-				{/if}
-				{#if data.advance.quoteId}
-					<p><a class="related-link" href={resolve('/(app)/quotations/[id]', { id: String(data.advance.quoteId) })}>Linked quotation</a></p>
-				{/if}
-				{#if data.advance.advanceRecordId}
-					<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(data.advance.advanceRecordId) })}>Original advance</a></p>
-				{/if}
-				{#if data.advance.invoiceId}
-					<p><a class="related-link" href={resolve('/(app)/invoices/[id]', { id: String(data.advance.invoiceId) })}>Applied invoice</a></p>
-				{/if}
-				{#if !inVoidPair && !periodClosed && data.perms.add &&
-					(data.advance.kind === 'application' ? data.perms.correctAllocations || data.perms.delete : data.perms.void)}
-					<CustomerAdvanceAction kind="reverse" recordId={record.id} />
-				{/if}
-			</section>
+					{#if advance.quoteId || advance.advanceRecordId || advance.invoiceId}
+						<div class="mt-3 grid gap-2">
+							{#if advance.quoteId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/quotations/[id]', { id: String(advance.quoteId) }))}>
+									<span class="ob-icon"><FileText size={15} /></span><span class="ob-main"><span class="ob-title">Linked quotation</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+							{#if advance.advanceRecordId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/records/[id]', { id: String(advance.advanceRecordId) }))}>
+									<span class="ob-icon"><Receipt size={15} /></span><span class="ob-main"><span class="ob-title">Original advance</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+							{#if advance.invoiceId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/invoices/[id]', { id: String(advance.invoiceId) }))}>
+									<span class="ob-icon"><FileText size={15} /></span><span class="ob-main"><span class="ob-title">Applied invoice</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+						</div>
+					{/if}
+					{#if canRefund || canLink || canReverse}
+						<div class="mt-3 flex flex-wrap gap-2">
+							{#if canRefund && advance.balance}
+								<CustomerAdvanceAction kind="refund" recordId={record.id}
+									maxMinor={advance.balance.unappliedMinor} accounts={data.accounts} />
+							{/if}
+							{#if canLink && advance.linkableQuotes}
+								<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={advance.quoteId} quotes={advance.linkableQuotes} />
+							{/if}
+							{#if canReverse}<CustomerAdvanceAction kind="reverse" recordId={record.id} />{/if}
+						</div>
+					{/if}
+				</section>
+			{/if}
 		{/if}
+
 
 		<!--
 			Shown wherever settling applies, empty or not: a payment can always be

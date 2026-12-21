@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { fly } from "svelte/transition";
   import {
+    Banknote,
     Calendar,
     ChevronRight,
     Plus,
@@ -1041,8 +1042,8 @@
         {#if mobileSearchOpen}<X size={16} />{:else}<Search size={16} />{/if}
       </button>
       {#if data.perms.add}
-        <a class="sheet-btn" href={resolve("/(app)/records/new/payment?advance=1")}>
-          Record advance
+        <a class="sheet-btn" aria-label="Record advance" title="Record advance" href={resolve("/(app)/records/new/payment?advance=1")}>
+          <Banknote size={15} /> <span class="btn-text">Record advance</span>
         </a>
         <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the href comes from resolve(); the rule cannot see through the helper call. -->
         <a

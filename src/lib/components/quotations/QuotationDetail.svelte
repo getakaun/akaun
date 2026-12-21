@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { requiredDepositMinor } from "$lib/sales/deposit-terms.js";
+	import { requiredDepositMinor } from '$lib/sales/deposit-terms.js';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -19,6 +19,7 @@
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import StatusBadge from '$lib/components/ui/StatusBadge.svelte';
+	import ListExpand, { visibleItems } from '$lib/components/ui/ListExpand.svelte';
 	import AuditTrail from '$lib/components/ui/AuditTrail.svelte';
 	import SalesDocForm from '$lib/components/sales/SalesDocForm.svelte';
 	import SalesDocLines from '$lib/components/sales/SalesDocLines.svelte';
@@ -41,6 +42,15 @@
 	type Quotation = typeof data.quotation;
 
 	let quotation = $derived<Quotation>(data.quotation);
+
+	let advancesExpanded = $state(false);
+	const totalMinor = $derived(quotation.documentTotalMinor);
+	const depositRequired = $derived(quotation.depositTerms ? requiredDepositMinor(totalMinor, quotation.depositTerms) : 0);
+	const depositReceived = $derived(data.advances?.reduce((total, advance) => total + advance.receivedMinor - advance.refundedMinor, 0) ?? 0);
+
+	function paymentAmount(minor: number) {
+		return `${quotation.currency} ${formatCurrencyAmount(minor / 100, quotation.currency)}`;
+	}
 
 	let isEditing = $state(false);
 	let formRef = $state<{
@@ -296,31 +306,53 @@
 			/>
 		{:else}
 			<SalesDocLines kind="quotation" doc={quotation} />
+			{#if quotation.depositTerms}
+				<section class="detail-card">
+					<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
+					<table class="payment-schedule" aria-label="Quotation payment schedule">
+						<thead><tr><th scope="col">Payment</th><th scope="col">Due</th><th scope="col">Amount</th></tr></thead>
+						<tbody>
+							<tr><th scope="row">Refundable deposit</th><td>Upfront</td><td class="num">{paymentAmount(depositRequired)}</td></tr>
+							<tr><th scope="row">Balance</th><td>{quotation.depositTerms.balanceDueDate ? formatDate(quotation.depositTerms.balanceDueDate) : 'On delivery'}</td>
+								<td class="num">{paymentAmount(totalMinor - depositRequired)}</td></tr>
+						</tbody>
+					</table>
+				</section>
+			{/if}
 		{/if}
 	{/snippet}
 
 	{#snippet rail()}
-		{#if quotation.depositTerms || data.advances?.length}
-			{@const gross = Math.round(quotation.total * 100)}
-			{@const required = quotation.depositTerms ? requiredDepositMinor(gross, quotation.depositTerms) : 0}
-			{@const received = data.advances?.reduce((sum, advance) => sum + advance.receivedMinor - advance.refundedMinor, 0) ?? 0}
+		{#if data.advances && (data.advances.length || (quotation.depositTerms &&
+			(quotation.status === QuotationStatus.Accepted || quotation.status === QuotationStatus.Converted)))}
 			<section class="detail-card">
-				<div class="detail-card-head"><span class="detail-card-title">Refundable deposit</span></div>
-				{#if quotation.depositTerms}
-					<p>Required {quotation.currency} {formatCurrencyAmount(required / 100, quotation.currency)}</p>
-					<p>Balance due {quotation.depositTerms.balanceDueDate ? formatDate(quotation.depositTerms.balanceDueDate) : 'on delivery'}</p>
-				{/if}
-				{#if data.advances}
-					<p>Received after refunds {formatCurrencyAmount(received / 100, quotation.currency)}</p>
-					{#if required > 0 && received !== required}
-						<p>{received < required ? 'Deposit shortfall' : 'Deposit excess'} {formatCurrencyAmount(Math.abs(required - received) / 100, quotation.currency)}</p>
+				<div class="detail-card-head"><span class="detail-card-title">Customer advances</span></div>
+				<div class="detail-list">
+					<div class="detail-row"><span class="detail-key">Net received</span>
+						<span class="detail-val num text-right">{paymentAmount(depositReceived)}</span></div>
+					{#if depositRequired > 0 && depositReceived !== depositRequired}
+						<div class="detail-row"><span class="detail-key">{depositReceived < depositRequired ? 'Deposit shortfall' : 'Deposit excess'}</span>
+							<span class="detail-val num text-right">{paymentAmount(Math.abs(depositRequired - depositReceived))}</span></div>
 					{/if}
-					<p>Order balance after advances {formatCurrencyAmount(Math.max(0, gross - received) / 100, quotation.currency)}</p>
-					{#each data.advances as advance (advance.recordId)}
-						<a class="related-link ob-card" href={resolve('/(app)/records/[id]', { id: String(advance.recordId) })}>
-							{advance.number ?? 'Customer advance'} · {formatCurrencyAmount(advance.unappliedMinor / 100, advance.currency)} available
-						</a>
-					{/each}
+					{#if !isConverted}
+						<div class="detail-row"><span class="detail-key">Remaining on quote</span>
+							<span class="detail-val num strong text-right">{paymentAmount(Math.max(0, totalMinor - depositReceived))}</span></div>
+					{/if}
+				</div>
+				{#if data.advances.length}
+					<div class="mt-3 grid gap-2">
+						{#each visibleItems(data.advances, advancesExpanded) as advance (advance.recordId)}
+							<button type="button" class="related-link ob-card"
+								onclick={() => goto(resolve('/(app)/records/[id]', { id: String(advance.recordId) }))}>
+								<span class="ob-main">
+									<span class="ob-title">{advance.number ?? 'Customer advance'}</span>
+									<span class="ob-sub">{formatDate(advance.date)} · {paymentAmount(advance.unappliedMinor)} available</span>
+								</span>
+								<ChevronRight size={14} color="var(--muted-foreground)" />
+							</button>
+						{/each}
+					</div>
+					<ListExpand total={data.advances.length} bind:expanded={advancesExpanded} />
 				{/if}
 			</section>
 		{/if}
@@ -408,6 +440,13 @@
 />
 
 <style>
+	.payment-schedule { width: 100%; border-collapse: collapse; font-size: 13px; }
+	.payment-schedule th, .payment-schedule td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+	.payment-schedule thead { font-size: 11.5px; color: var(--muted-foreground); }
+	.payment-schedule tbody th { font-weight: 500; }
+	.payment-schedule tr > :last-child { text-align: right; white-space: nowrap; }
+	.payment-schedule tbody tr:last-child > * { border-bottom: 0; }
+
 	.hero-error {
 		background: var(--red-soft);
 		color: var(--red);

@@ -2,7 +2,14 @@
   import { invalidateAll } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { Input } from "$lib/components/ui/input/index.js";
-  import { AccountSubType } from "$lib/enums.js";
+  import * as Select from "$lib/components/ui/select/index.js";
+  import DatePicker from "$lib/components/ui/date-picker/DatePicker.svelte";
+  import AccountSelect from "$lib/components/ledger/AccountSelect.svelte";
+  import { Textarea } from "$lib/components/ui/textarea/index.js";
+  import PaymentActionDialog from "./PaymentActionDialog.svelte";
+  import { isAdvanceFundingAccount } from "./advance-funding-account.js";
+  import { formatMinor } from "$lib/format.js";
+  import type { AccountView } from "$lib/server/ledger/types.js";
   import { localToday } from "$lib/local-date.js";
   import { parseMinor } from "$lib/money-input.js";
 
@@ -21,7 +28,7 @@
     maxMinor?: number;
     quotes?: { id: number; number: string }[];
     quoteId?: number | null;
-    accounts?: { id: number; name: string; subType: number | null }[];
+    accounts?: AccountView[];
   } = $props();
   const label = $derived(
     kind === "application"
@@ -31,6 +38,17 @@
         : kind === "link"
           ? "Change linked quotation"
           : "Reverse transaction",
+  );
+  const id = $props.id();
+  const fundingAccounts = $derived(accounts.filter(isAdvanceFundingAccount));
+  const description = $derived(
+    {
+      application: `Up to ${formatMinor(maxMinor)} can be applied to this invoice.`,
+      refund: `Up to ${formatMinor(maxMinor)} is available to refund. Enter the amount sent back to the customer.`,
+      reverse:
+        "This backs out the posting and keeps it in the transaction history.",
+      link: "Choose a quotation for this customer's advance.",
+    }[kind],
   );
   let open = $state(false);
   let amount = $state("");
@@ -46,10 +64,10 @@
     amount = (maxMinor / 100).toFixed(2);
     date = localToday();
     reason = "";
+    bankAccountId = fundingAccounts.length === 1 ? fundingAccounts[0].id : null;
     selectedQuote = quoteId;
     error = "";
     requestId = crypto.randomUUID();
-    open = true;
   }
 
   async function submit(event: SubmitEvent) {
@@ -102,86 +120,97 @@
   }
 </script>
 
-{#if !open}
-  <button type="button" class="sheet-btn" onclick={show}>{label}</button>
-{:else}
-  <form class="action-fields" onsubmit={submit}>
-    {#if kind === "reverse" || kind === "link"}
-      {#if kind === "link"}
-        <label class="field"
-          ><span class="field-label">Quotation</span>
-          <select
-            bind:value={selectedQuote}
-            class="h-9 rounded-md border bg-card px-2"
-          >
-            <option value={null}>No linked quotation</option>
-            {#if quoteId && !quotes.some((quote) => quote.id === quoteId)}
-              <option value={quoteId}>Current quotation</option>
-            {/if}
-            {#each quotes as quote (quote.id)}<option value={quote.id}
-                >{quote.number}</option
-              >{/each}
-          </select>
-        </label>
-      {/if}
-      <label class="field"
-        ><span class="field-label"
-          >{kind === "reverse"
-            ? "Reason for reversal"
-            : "Reason for changing quotation"}</span
+<PaymentActionDialog
+  bind:open
+  {label}
+  {description}
+  {busy}
+  {error}
+  danger={kind === "reverse"}
+  disabled={kind === "refund" && !bankAccountId}
+  onStart={show}
+  onSubmit={submit}
+>
+  {#if kind === "reverse" || kind === "link"}
+    {#if kind === "link"}
+      <div class="field">
+        <label class="field-label" for="{id}-quote">Quotation</label>
+        <Select.Root
+          type="single"
+          value={selectedQuote === null ? "none" : String(selectedQuote)}
+          onValueChange={(value) =>
+            (selectedQuote = value && value !== "none" ? Number(value) : null)}
+          disabled={busy}
         >
-        <Input bind:value={reason} minlength={10} maxlength={2000} required />
-      </label>
-    {:else}
-      <label class="field"
-        ><span class="field-label">Amount</span><Input
-          bind:value={amount}
-          inputmode="decimal"
-          required
-        /></label
-      >
-      <label class="field"
-        ><span class="field-label">Posting date</span><Input
-          type="date"
-          bind:value={date}
-          required
-        /></label
-      >
-      {#if kind === "refund"}
-        <label class="field"
-          ><span class="field-label">Refund account</span>
-          <select
-            bind:value={bankAccountId}
-            required
-            class="h-9 rounded-md border bg-card px-2"
+          <Select.Trigger id="{id}-quote" class="w-full">
+            {selectedQuote
+              ? (quotes.find((quote) => quote.id === selectedQuote)?.number ??
+                "Current quotation")
+              : "No linked quotation"}
+          </Select.Trigger>
+          <Select.Content class="z-[80]">
+            <Select.Item value="none" label="No linked quotation" />
+            {#if quoteId && !quotes.some((quote) => quote.id === quoteId)}
+              <Select.Item value={String(quoteId)} label="Current quotation" />
+            {/if}
+            {#each quotes as quote (quote.id)}<Select.Item
+                value={String(quote.id)}
+                label={quote.number}
+              />{/each}
+          </Select.Content>
+        </Select.Root>
+      </div>
+    {/if}
+    <div class="field">
+      <label class="field-label" for="{id}-reason">Reason</label>
+      <Textarea
+        id="{id}-reason"
+        bind:value={reason}
+        rows={2}
+        minlength={10}
+        maxlength={2000}
+        required
+        disabled={busy}
+      />
+    </div>
+  {:else}
+    <div class="field">
+      <label class="field-label" for="{id}-amount">Amount</label>
+      <Input
+        id="{id}-amount"
+        bind:value={amount}
+        inputmode="decimal"
+        required
+        disabled={busy}
+      />
+    </div>
+    <div class="field">
+      <span id="{id}-date" class="field-label">Posting date</span>
+      <DatePicker
+        name="advancePostingDate"
+        bind:value={date}
+        labelledBy="{id}-date"
+        popoverClass="z-[80]"
+        disabled={busy}
+      />
+    </div>
+    {#if kind === "refund"}
+      {#if fundingAccounts.length === 1}
+        <div class="field">
+          <span class="field-label">Refund account</span><span
+            class="field-static">{fundingAccounts[0].name}</span
           >
-            <option value={null} disabled>Select account</option>
-            {#each accounts.filter( (account) => [AccountSubType.Bank, AccountSubType.Cash, AccountSubType.Wallet].some((subType) => subType === account.subType), ) as account (account.id)}
-              <option value={account.id}>{account.name}</option>
-            {/each}
-          </select>
-        </label>
+        </div>
+      {:else}
+        <AccountSelect
+          accounts={fundingAccounts}
+          bind:value={bankAccountId}
+          name="{id}-refund-account"
+          label="Refund account"
+          disabled={busy}
+          popoverClass="z-[80]"
+        />
       {/if}
     {/if}
-    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
-    <div class="flex flex-wrap gap-2">
-      <button class="sheet-btn sheet-btn-primary" disabled={busy}
-        >{label}</button
-      >
-      <button
-        class="sheet-btn"
-        type="button"
-        disabled={busy}
-        onclick={() => (open = false)}>Cancel</button
-      >
-    </div>
-  </form>
-{/if}
-
-<style>
-  .action-fields {
-    display: grid;
-    gap: 8px;
-    margin-top: 8px;
-  }
-</style>
+  {/if}
+</PaymentActionDialog>

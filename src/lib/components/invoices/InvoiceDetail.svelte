@@ -17,6 +17,7 @@
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import StatusBadge from '$lib/components/ui/StatusBadge.svelte';
+	import ListExpand, { visibleItems } from '$lib/components/ui/ListExpand.svelte';
 	import AuditTrail from '$lib/components/ui/AuditTrail.svelte';
 	import SalesDocForm from '$lib/components/sales/SalesDocForm.svelte';
 	import SalesDocLines from '$lib/components/sales/SalesDocLines.svelte';
@@ -66,6 +67,7 @@
 	);
 	const periodClosed = $derived(periodClosedThrough !== null);
 
+	let advancesExpanded = $state(false);
 	let isEditing = $state(false);
 	let formRef = $state<{
 		submit: () => Promise<Invoice | null>;
@@ -363,16 +365,16 @@
 				<div class="detail-card-head"><span class="detail-card-title">Payment status</span></div>
 				<div class="detail-list">
 					<div class="detail-row">
-						<div class="detail-key">Amount received</div>
-						<div class="detail-val num">{formatMinor(invoice.paidMinor - invoice.advanceAppliedMinor)}</div>
+						<div class="detail-key">{invoice.advanceAppliedMinor > 0 ? 'Other payments' : 'Amount received'}</div>
+						<div class="detail-val num text-right">{formatMinor(invoice.paidMinor - invoice.advanceAppliedMinor)}</div>
 					</div>
 					{#if invoice.advanceAppliedMinor > 0}
 						<div class="detail-row"><div class="detail-key">Deposit applied</div>
-							<div class="detail-val num">{formatMinor(invoice.advanceAppliedMinor)}</div></div>
+							<div class="detail-val num text-right">{formatMinor(invoice.advanceAppliedMinor)}</div></div>
 					{/if}
 					<div class="detail-row">
 						<div class="detail-key">Outstanding</div>
-						<div class="detail-val num" class:strong={invoice.outstandingMinor > 0}>
+						<div class="detail-val num text-right" class:strong={invoice.outstandingMinor > 0}>
 							{formatMinor(invoice.outstandingMinor)}
 						</div>
 					</div>
@@ -383,26 +385,28 @@
 		{#if data.advances.length && invoice.status !== InvoiceStatus.Cancelled}
 			<section class="detail-card">
 				<div class="detail-card-head"><span class="detail-card-title">Customer advances</span></div>
-				{#each data.advances as advance (advance.recordId)}
-					<div class="mb-3">
-						<a class="related-link" href={resolve('/(app)/records/[id]', { id: String(advance.recordId) })}>
-							{advance.number ?? 'Customer advance'}
-						</a>
-						{#if advance.quoteId && advance.quoteId === invoice.sourceQuotationId}<p>Linked to source quotation</p>{/if}
-						{#each advance.activity as entry (entry.recordId)}
-							<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(entry.recordId) })}>
-								{formatMinor(entry.amountMinor)} applied
-							</a></p>
-						{/each}
-						{#if advance.unappliedMinor > 0}
-							<p>{formatMinor(advance.unappliedMinor)} available</p>
-							{#if canRecordPayment && invoice.outstandingMinor > 0}
-								<CustomerAdvanceAction kind="application" recordId={advance.recordId} invoiceId={invoice.id}
-									maxMinor={Math.min(invoice.outstandingMinor, advance.unappliedMinor)} />
+				<div class="grid gap-3">
+					{#each visibleItems(data.advances, advancesExpanded) as advance (advance.recordId)}
+						{@const applied = advance.activity.reduce((total, entry) => total + entry.amountMinor, 0)}
+						<div class="grid gap-2">
+							<button type="button" class="related-link ob-card"
+								onclick={() => goto(resolve('/(app)/records/[id]', { id: String(advance.recordId) }))}>
+								<span class="ob-main">
+									<span class="ob-title">{advance.number ?? 'Customer advance'}</span>
+									<span class="ob-sub">{formatDate(advance.date)}{advance.quoteId && advance.quoteId === invoice.sourceQuotationId ? ' · Source quotation' : ''}</span>
+									{#if applied > 0}<span class="ob-sub">{formatMinor(applied)} applied to this invoice</span>{/if}
+								</span>
+								{#if advance.unappliedMinor > 0}<span class="text-right text-xs num">{formatMinor(advance.unappliedMinor)}<br />available</span>{/if}
+								<ChevronRight size={14} color="var(--muted-foreground)" />
+							</button>
+							{#if advance.unappliedMinor > 0 && canRecordPayment && invoice.outstandingMinor > 0}
+								<div class="flex justify-end"><CustomerAdvanceAction kind="application" recordId={advance.recordId}
+									invoiceId={invoice.id} maxMinor={Math.min(invoice.outstandingMinor, advance.unappliedMinor)} /></div>
 							{/if}
-						{/if}
-					</div>
-				{/each}
+						</div>
+					{/each}
+				</div>
+				<ListExpand total={data.advances.length} bind:expanded={advancesExpanded} />
 			</section>
 		{/if}
 

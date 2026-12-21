@@ -1,3 +1,7 @@
+import { requiredDepositMinor, type DepositTerms } from "$lib/sales/deposit-terms.js";
+import { mainCurrencyCode } from "../currency/form.js";
+import { toMinor } from "../ledger/money.js";
+import { computeTotals } from "../queries/sales-doc-shared.js";
 import { withClosingRefusal } from "./closing-refusal.js";
 import { ClosedPeriodError } from "../closing/policy.js";
 import { z } from "zod";
@@ -73,6 +77,11 @@ export const createInvoiceShape = {
 export const createQuotationShape = {
   ...documentShape,
   expiryDate: isoDate.nullable().optional(),
+  depositTerms: z.object({
+    kind: z.enum(["percent", "fixed"]),
+    value: positiveId.max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
+    balanceDueDate: isoDate.nullable(),
+  }).nullable().optional(),
 };
 
 export const updateInvoiceShape = z.object(createInvoiceShape).partial().shape;
@@ -360,6 +369,28 @@ export function deleteInvoice(
 
 // -------------------------------------------------------------- quotations
 
+function validateDepositTerms(
+  ctx: AppContext,
+  terms: DepositTerms | null | undefined,
+  total: number,
+  currency: string,
+  rate: number,
+  issueDate: string,
+) {
+  if (!terms) return null;
+  if (currency !== mainCurrencyCode(ctx.db) || rate !== 1)
+    return fail("INVALID_INPUT", "Deposit terms require a quotation in the book currency.");
+  if (terms.kind === "percent" && terms.value > 10_000)
+    return fail("INVALID_INPUT", "Enter a deposit percentage up to 100%.");
+  const minor = toMinor(total, 1);
+  const deposit = requiredDepositMinor(minor, terms);
+  if (!Number.isSafeInteger(minor) || deposit <= 0 || deposit > minor)
+    return fail("INVALID_INPUT", "The required deposit must be between one cent and the quotation total.");
+  if (terms.balanceDueDate && terms.balanceDueDate < issueDate)
+    return fail("INVALID_INPUT", "The balance date cannot be before the quotation date.");
+  return null;
+}
+
 export function createQuotation(
   ctx: AppContext,
   raw: unknown,
@@ -368,6 +399,10 @@ export function createQuotation(
   if (refused) return refused;
   const parsed = createQuotationSchema.safeParse(raw);
   if (!parsed.success) return invalidDocument(parsed.error);
+  const termsError = validateDepositTerms(ctx, parsed.data.depositTerms,
+    computeTotals(parsed.data.lines).total, parsed.data.currency ?? "USD",
+    parsed.data.exchangeRate ?? 1, parsed.data.issueDate);
+  if (termsError) return termsError;
   const contact = resolveContact(ctx, parsed.data);
   if (!contact.ok) return contact;
   const quotation = createQuotationService(ctx.db, actor(ctx), {
@@ -409,12 +444,20 @@ export function updateQuotation(
   if (
     isQuotationSealed(quotation) &&
     (SEALED_SALES_FIELDS.some((f) => patch[f] !== undefined) ||
-      Boolean(parsed.data.newContactName))
+      parsed.data.depositTerms !== undefined || Boolean(parsed.data.newContactName))
   ) {
     return fail(
       "REFUSED",
       "This quotation has been sent. Its customer, date, currency and line items are fixed — revise it to change them.",
     );
+  }
+  if (!isQuotationSealed(quotation)) {
+    const termsError = validateDepositTerms(ctx,
+      parsed.data.depositTerms === undefined ? quotation.depositTerms : parsed.data.depositTerms,
+      parsed.data.lines ? computeTotals(parsed.data.lines).total : quotation.total,
+      parsed.data.currency ?? quotation.currency, parsed.data.exchangeRate ?? quotation.exchangeRate,
+      parsed.data.issueDate ?? quotation.issueDate);
+    if (termsError) return termsError;
   }
   if (!patch.contactId && parsed.data.newContactName) {
     const contact = resolveContact(ctx, parsed.data);
@@ -514,6 +557,8 @@ export function deleteQuotation(
   if (result.ok) return ok({ id });
   if (result.reason === "not_found")
     return missing("That quotation no longer exists.");
+  if (result.reason === "advance_linked")
+    return fail("REFUSED", "This quotation is linked to a customer advance and is kept with its payment history.");
   if (result.reason === "converted")
     return fail("REFUSED", "Converted quotations cannot be deleted.");
   return fail(

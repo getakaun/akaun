@@ -55,6 +55,8 @@ function matchesPurpose(
     case DefaultAccountPurpose.Payable:
     case DefaultAccountPurpose.ReimbursementsPayable:
       return account.subType === AccountSubType.AccountsPayable;
+    case DefaultAccountPurpose.CustomerAdvances:
+      return account.subType === AccountSubType.OtherCurrentLiability;
     case DefaultAccountPurpose.Receivable:
       return account.subType === AccountSubType.Receivable;
     case DefaultAccountPurpose.EverydayTransaction:
@@ -199,7 +201,7 @@ export function requireAccountDefault(
 ): Refusable<number> {
   // Optional compatibility default for records created by the earlier redesign.
   // It is no longer required or created for the ordinary Accounts payable flow.
-  if (purpose === DefaultAccountPurpose.ReimbursementsPayable) {
+  if (purpose === DefaultAccountPurpose.ReimbursementsPayable || purpose === DefaultAccountPurpose.CustomerAdvances) {
     const id = accountDefaultId(db, purpose);
     const account = accountViews(db).find((account) => account.id === id);
     return account &&
@@ -265,4 +267,22 @@ export function ensureReimbursementsPayableAccount(
       .run();
     return { ok: true, value: created.value.id } as const;
   });
+}
+
+/** Called inside the transaction posting the first advance. */
+export function ensureCustomerAdvancesAccount(
+  db: LedgerDb,
+  actingUserId: number,
+  deferredEmits: (() => void)[],
+): Refusable<number> {
+  const purpose = DefaultAccountPurpose.CustomerAdvances;
+  if (accountDefaultId(db, purpose) !== null) return requireAccountDefault(db, purpose);
+  const created = createAccount(db, actingUserId, {
+    name: "Customer advances",
+    type: AccountType.Liability,
+    subType: AccountSubType.OtherCurrentLiability,
+  }, deferredEmits);
+  if (!created.ok) return created;
+  db.insert(accountDefaults).values({ purpose, accountId: created.value.id, updatedBy: actingUserId }).run();
+  return { ok: true, value: created.value.id };
 }

@@ -1,3 +1,5 @@
+import { eq } from "drizzle-orm";
+import { customerAdvanceEntries } from "../db/schema.js";
 import {
   createInvoice as _create,
   updateInvoice as _update,
@@ -12,6 +14,7 @@ import {
 import {
   createRecord,
   removeRecord,
+  voidRecordInTransaction,
   type DeferredEmits,
 } from "$lib/server/services/ledger.js";
 import { lockStateFor, reindexRecord } from "$lib/server/queries/ledger.js";
@@ -163,14 +166,12 @@ export function issueInvoice(
 }
 
 /**
- * Voiding a sent invoice: it keeps its number and is marked Cancelled, and the
- * posting that put it in the books is removed.
+ * Cancelling keeps the invoice number and backs out its issue posting on
+ * the issue date. Keep a reversed posting when advance settlement history
+ * still points at its movements. The ordinary cancellation removes the
+ * posting and retains the audit snapshot.
  *
- * Removed, not reversed — `ledger/types.ts` is frozen, so there is no reversing
- * kind to write. The cost is that the totals of the period it was issued in
- * change afterwards; the audit log keeps a snapshot of the deleted record.
- * Only while nothing has been paid: a payment settles the posting's owed side,
- * and removing it would leave that payment settling nothing.
+ * Cancel only after the invoice's payments and advances are unapplied.
  *
  * An invoice cancelled by the old PATCH still carries its posting, and is
  * finished the same way, so no migration is needed for it.
@@ -266,15 +267,16 @@ function voidInvoice(
         if (!allowed.ok) throw new Refused(allowed.reason);
       }
 
-      // The invoice lets go of the posting first, and then the posting goes —
-      // see `markInvoiceCancelled` for why the order matters to the audit log.
-      // Its movements, and anything else hanging off it, cascade with it.
+      // Unlink the issue posting before backing it out. The cancellation audit
+      // records the original link and the invoice keeps its number.
       markInvoiceCancelled(tx, id, actingUserId);
       if (recordId !== null) {
-        const removed = removeRecord(ledger, recordId, actingUserId, {
-          allowReadOnlyKind: true,
-          deferredEmits,
-        });
+        const advanced = ledger.select({ id: customerAdvanceEntries.recordId })
+          .from(customerAdvanceEntries).where(eq(customerAdvanceEntries.invoiceId, id)).get();
+        // A reversed advance still references the original A/R movement.
+        const removed = advanced
+          ? voidRecordInTransaction(ledger, recordId, actingUserId, "Invoice cancelled after unapplying its customer advance.", deferredEmits, undefined, "invoice")
+          : removeRecord(ledger, recordId, actingUserId, { allowReadOnlyKind: true, deferredEmits });
         // Its refusals were all asked above, so this should not refuse. If it
         // ever does, throwing undoes the cancellation written just before it.
         if (!removed.ok) throw new Refused(removed.reason);

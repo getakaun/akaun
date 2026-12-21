@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { requiredDepositMinor } from "$lib/sales/deposit-terms.js";
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -77,7 +78,7 @@
 			? 'Converted quotations cannot be deleted'
 			: isSuperseded
 				? 'A quotation replaced by a revision is kept, so it cannot be deleted'
-				: undefined
+				: data.advanceLinked ? 'Kept with its linked customer advance history' : undefined
 	);
 
 	type StatusName = 'draft' | 'sent' | 'accepted' | 'declined';
@@ -247,6 +248,11 @@
 				<FileText size={14} /> {converting ? 'Converting…' : 'Convert'}
 			</button>
 		{/if}
+		{#if !isEditing && data.perms.recordAdvance && quotation.contactId &&
+			quotation.currency === data.bookCurrency && quotation.exchangeRate === 1 &&
+			(quotation.status === QuotationStatus.Accepted || quotation.status === QuotationStatus.Converted)}
+			<a class="sheet-btn" href={resolve(`/(app)/records/new/payment?advance=1&quote=${quotation.id}`)}>Record advance</a>
+		{/if}
 		{#if canEdit && !isEditing}
 			<button class="sheet-btn sheet-btn-primary" onclick={startEdit}>Edit</button>
 		{/if}
@@ -294,6 +300,31 @@
 	{/snippet}
 
 	{#snippet rail()}
+		{#if quotation.depositTerms || data.advances?.length}
+			{@const gross = Math.round(quotation.total * 100)}
+			{@const required = quotation.depositTerms ? requiredDepositMinor(gross, quotation.depositTerms) : 0}
+			{@const received = data.advances?.reduce((sum, advance) => sum + advance.receivedMinor - advance.refundedMinor, 0) ?? 0}
+			<section class="detail-card">
+				<div class="detail-card-head"><span class="detail-card-title">Refundable deposit</span></div>
+				{#if quotation.depositTerms}
+					<p>Required {quotation.currency} {formatCurrencyAmount(required / 100, quotation.currency)}</p>
+					<p>Balance due {quotation.depositTerms.balanceDueDate ? formatDate(quotation.depositTerms.balanceDueDate) : 'on delivery'}</p>
+				{/if}
+				{#if data.advances}
+					<p>Received after refunds {formatCurrencyAmount(received / 100, quotation.currency)}</p>
+					{#if required > 0 && received !== required}
+						<p>{received < required ? 'Deposit shortfall' : 'Deposit excess'} {formatCurrencyAmount(Math.abs(required - received) / 100, quotation.currency)}</p>
+					{/if}
+					<p>Order balance after advances {formatCurrencyAmount(Math.max(0, gross - received) / 100, quotation.currency)}</p>
+					{#each data.advances as advance (advance.recordId)}
+						<a class="related-link ob-card" href={resolve('/(app)/records/[id]', { id: String(advance.recordId) })}>
+							{advance.number ?? 'Customer advance'} · {formatCurrencyAmount(advance.unappliedMinor / 100, advance.currency)} available
+						</a>
+					{/each}
+				{/if}
+			</section>
+		{/if}
+
 		{#if quotation.supersededBy}
 			<section class="detail-card">
 				<div class="detail-card-head"><span class="detail-card-title">Replaced by</span></div>

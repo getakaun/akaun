@@ -1,3 +1,4 @@
+import { mainCurrencyCode } from "../currency/form.js";
 import { error, redirect } from "@sveltejs/kit";
 import { db } from "$lib/server/db/client.js";
 import { can } from "$lib/server/permissions.js";
@@ -109,6 +110,9 @@ export function loadStatementMatch(
     }));
 
   return {
+    canRecordAdvance: can(locals, "records.create") && can(locals, "reconciliation.create") && can(locals, "reconciliation.match"),
+    canReadQuotes: can(locals, "quotations.read"),
+    currency: mainCurrencyCode(db),
     account,
     statement,
     statements: [statement],

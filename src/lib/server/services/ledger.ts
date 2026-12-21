@@ -1,3 +1,4 @@
+import { advanceEntry } from "../queries/customer-advances.js";
 import { depreciationRecordReason } from "../queries/depreciation.js";
 import { ExpenseTaxError } from "../queries/expense-tax.js";
 import { assetRecordDeletionReason } from "../queries/fixed-assets.js";
@@ -11,6 +12,7 @@ import {
 import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import {
   contacts,
+  paymentReceipts,
   ledgerMovements,
   reconciliationAllocations,
   reimbursementEntries,
@@ -211,12 +213,12 @@ export type DeferredEmits = (() => void)[];
 export function createRecord(
   ...args: Parameters<typeof createRecordInTransaction>
 ): Refusable<RecordView> {
-  const [db, actingUserId, data, deferredEmits, auditUserId] = args;
+  const [db, actingUserId, data, deferredEmits, auditUserId, advancePosting] = args;
   const pending: DeferredEmits = [];
   try {
     const result = db.transaction(
       (tx) =>
-        createRecordInTransaction(tx, actingUserId, data, pending, auditUserId),
+        createRecordInTransaction(tx, actingUserId, data, pending, auditUserId, advancePosting),
       { behavior: "immediate" },
     );
     if (result.ok) {
@@ -250,6 +252,7 @@ function createRecordInTransaction(
    * document; the trail should say who confirmed it.
    */
   auditUserId?: number,
+  advancePosting = false,
 ): Refusable<RecordView> {
   const expenseLike =
     data.kind === "expense" ||
@@ -359,6 +362,9 @@ function createRecordInTransaction(
     context.value,
   );
   if (!built.ok) return built;
+  const advanceAccount = accountDefaultId(db, DefaultAccountPurpose.CustomerAdvances);
+  if (!advancePosting && built.value.some((movement) => movement.accountId === advanceAccount))
+    return { ok: false, reason: "Use the customer advance workflow to post to this account." };
 
   const row = insertRecord(
     db,
@@ -455,6 +461,12 @@ export function patchRecordInTransaction(
   deferredEmits: DeferredEmits,
   taxReviewBatch?: { id: string; movementIds: number[] },
 ): Refusable<RecordView> {
+  if (advanceEntry(db, id))
+    return { ok: false, reason: "Reverse the customer advance transaction to correct it." };
+  const issuedReceipt = db.select({ id: paymentReceipts.recordId }).from(paymentReceipts)
+    .where(eq(paymentReceipts.recordId, id)).get();
+  if (issuedReceipt)
+    return { ok: false, reason: "Void this payment to correct a payment with an issued receipt." };
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return { ok: false, reason: depreciationReason };
   if (
@@ -649,6 +661,10 @@ export function patchRecordInTransaction(
       context.value,
     );
     if (!built.ok) return built;
+    const advanceAccount = accountDefaultId(db, DefaultAccountPurpose.CustomerAdvances);
+    if (built.value.some((movement) => movement.accountId === advanceAccount))
+      return { ok: false, reason: "Use the customer advance workflow to post to this account." };
+
     movements = built.value;
   } else if (
     patch.exchangeRate !== undefined &&
@@ -1023,6 +1039,9 @@ function removeRecordInTransaction(
   actingUserId: number,
   opts: { allowReadOnlyKind?: boolean; deferredEmits?: DeferredEmits } = {},
 ): Refusable<null> {
+  if (advanceEntry(db, id) || db.select({ id: paymentReceipts.recordId }).from(paymentReceipts)
+    .where(eq(paymentReceipts.recordId, id)).get())
+    return { ok: false, reason: "Void or reverse this payment to keep its history." };
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return { ok: false, reason: depreciationReason };
   if (
@@ -1096,7 +1115,10 @@ export function voidRefusal(
   db: LedgerDb,
   id: number,
   release: VoidRelease = "none",
+  managedVoid?: "customer-advance" | "invoice",
 ): string | null {
+  if (managedVoid !== "customer-advance" && advanceEntry(db, id))
+    return "Reverse this transaction through the customer advance workflow.";
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return depreciationReason;
   const existing = getRecord(db, id);
@@ -1113,7 +1135,7 @@ export function voidRefusal(
       .get()
   )
     return "Reimbursement transfer entries are read-only. Correct the reimbursement payment instead.";
-  if (existing.kind === LedgerRecordKind.InvoiceIssue)
+  if (existing.kind === LedgerRecordKind.InvoiceIssue && managedVoid !== "invoice")
     return "This record was created by issuing an invoice. Void the invoice instead.";
   if (existing.kind === LedgerRecordKind.OpeningBalance)
     return "Change the opening balance from its account instead.";
@@ -1368,8 +1390,9 @@ export function voidRecordInTransaction(
   deferredEmits: DeferredEmits,
   /** What the caller released just before, in this transaction, for the audit. */
   released?: VoidReleasePlan,
+  managedVoid?: "customer-advance" | "invoice",
 ): Refusable<{ original: RecordView; reversal: RecordView }> {
-  const refused = voidRefusal(db, id);
+  const refused = voidRefusal(db, id, "none", managedVoid);
   if (refused) return { ok: false, reason: refused };
   const original = getRecord(db, id)!;
   const built = buildReversal(

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import CustomerAdvanceAction from "./CustomerAdvanceAction.svelte";
+	import PaymentReceipt from "./PaymentReceipt.svelte";
   import RecordAssets from '$lib/components/assets/RecordAssets.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -357,7 +359,7 @@
 		defaultAccountId={data.defaultAccountId}
 		lastForeignCurrencyExpense={data.lastForeignCurrencyExpense}
 		lastForeignCurrencyIncome={data.lastForeignCurrencyIncome}
-		canChange={data.perms.change && !fromInvoice && !reimbursement.generated && !inVoidPair}
+		canChange={data.perms.change && !data.advance && !data.receipt && !fromInvoice && !reimbursement.generated && !inVoidPair}
 		canAdjust={data.perms.adjustments}
 	/>
 {/snippet}
@@ -379,9 +381,9 @@
 			blockedReason={periodClosed ? MONTH_CLOSED_REASON : null}
 			{canCorrectContact}
 			{canCorrectDate}
-			canDelete={data.perms.delete && !reimbursement.generated && !inVoidPair}
+			canDelete={data.perms.delete && !data.advance && !data.receipt && !reimbursement.generated && !inVoidPair}
 			{deleteBlockedReason}
-			canVoid={data.perms.void && !inVoidPair}
+			canVoid={data.perms.void && !data.advance && !inVoidPair}
 			{voidBlockedReason}
 			{dirty}
 			{saving}
@@ -554,6 +556,47 @@
 			</section>
 		{/if}
 
+		<PaymentReceipt recordId={record.id} receipt={data.receipt} canIssue={data.canIssueReceipt} voided={inVoidPair} />
+		{#if data.advance}
+			<section class="detail-card">
+				<div class="detail-card-head"><span class="detail-card-title">Customer advance</span></div>
+				{#if data.advance.balance}
+					{@const balance = data.advance.balance}
+					<p>Received {formatMinor(balance.receivedMinor)}</p>
+					<p>Applied {formatMinor(balance.appliedMinor)}</p>
+					<p>Refunded {formatMinor(balance.refundedMinor)}</p>
+					<p>Available {formatMinor(balance.unappliedMinor)}</p>
+					{#each balance.activity as entry (entry.recordId)}
+						<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(entry.recordId) })}>
+							{entry.kind === 'application' ? 'Application' : 'Refund'} · {formatMinor(entry.amountMinor)}
+						</a></p>
+					{/each}
+					{#if data.perms.add && balance.unappliedMinor > 0}
+						<CustomerAdvanceAction kind="refund" recordId={record.id}
+							maxMinor={balance.unappliedMinor} accounts={data.accounts} />
+					{/if}
+				{/if}
+				{#if data.advance.linkableQuotes && data.advance.balance && data.advance.balance.appliedMinor === 0 &&
+					data.advance.balance.unappliedMinor > 0 && (data.advance.quoteId || data.advance.linkableQuotes.length)}
+					<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={data.advance.quoteId}
+						quotes={data.advance.linkableQuotes} />
+				{/if}
+				{#if data.advance.quoteId}
+					<p><a class="related-link" href={resolve('/(app)/quotations/[id]', { id: String(data.advance.quoteId) })}>Linked quotation</a></p>
+				{/if}
+				{#if data.advance.advanceRecordId}
+					<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(data.advance.advanceRecordId) })}>Original advance</a></p>
+				{/if}
+				{#if data.advance.invoiceId}
+					<p><a class="related-link" href={resolve('/(app)/invoices/[id]', { id: String(data.advance.invoiceId) })}>Applied invoice</a></p>
+				{/if}
+				{#if !inVoidPair && !periodClosed && data.perms.add &&
+					(data.advance.kind === 'application' ? data.perms.correctAllocations || data.perms.delete : data.perms.void)}
+					<CustomerAdvanceAction kind="reverse" recordId={record.id} />
+				{/if}
+			</section>
+		{/if}
+
 		<!--
 			Shown wherever settling applies, empty or not: a payment can always be
 			allocated, and a record that is still owed can always be paid. A record paid
@@ -578,7 +621,7 @@
 				{/if}
 				<SettlementList
 					links={settlementLinks}
-					onundo={data.perms.correctAllocations && !inVoidPair ? undoPayment : undefined}
+					onundo={data.perms.correctAllocations && !data.advance && !inVoidPair ? undoPayment : undefined}
 					emptyLabel={isPayment
 						? 'This payment is not allocated to a record yet.'
 						: 'No payments are applied yet.'}

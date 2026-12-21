@@ -10,6 +10,7 @@ import { runBatch, storedReplay } from "../../../application/batch.js";
 import type { AppContext } from "../../../application/context.js";
 import {
   autoMatchTolerant,
+  createAdvanceFromLine,
   createRecordFromLines,
   recordFromLinesKinds,
   setMovementMatches,
@@ -29,6 +30,7 @@ import { fail, ok, type AppResult } from "../../../application/result.js";
 import {
   checkVersion,
   movementMatchesVersion,
+  recordVersion,
   statementLineVersion,
 } from "../../../application/version.js";
 import {
@@ -179,6 +181,12 @@ const matchBankLinesInput = z.object({
           .max(200)
           .describe("Lines of one account, all money in or all money out."),
         kind: z.enum(recordFromLinesKinds),
+        customer_advance: z.object({
+          request_id: z.string().min(1).max(110),
+          quotation_id: z.number().int().positive().optional(),
+          reference: z.string().trim().max(200).optional(),
+          confirm_new: z.boolean().optional(),
+        }).optional().describe("For a refundable advance: kind payment, one incoming line, and a contact. Match an existing payment first if there is one."),
         category: refInput
           .optional()
           .describe("expense / income only: what the money was for."),
@@ -272,7 +280,7 @@ type MatchArgs = z.output<typeof matchBankLinesInput>;
 const MATCH_BANK_LINES_DESCRIPTION = `Clear bank statement lines against the books. Read the reconciliation first: it lists the unmatched lines (L123) and the records each could be.
 
 - match[]: {line, records: [{record, amount?}]} says the line covers these records. It adds to existing matches; an omitted amount takes what both still have unmatched. A line matches only records on its own account, moving money the same way.
-- create_from_lines[]: for lines nothing in the books stands for yet (bank interest, a fee, a supplier paid from the bank, a move between your own accounts): one record from lines of one account, matched to them. kind expense or income needs category; transfer needs other_account; payment needs contact, may allocate to their open records, and takes direction / settlement_account (omitted: from the contact's open items or refused). tax (expense only) sets its category line's treatment.
+- create_from_lines[]: create and match one record from lines on one account. Expense and income take category; transfer takes other_account. Payment takes contact and may take allocate, direction or settlement_account. Use customer_advance with kind payment for a refundable deposit from one incoming line. Expense can set tax.
 - auto_match: {account, period?, max_days?}: matches every untouched line to the one untouched record of exactly its amount and direction at most max_days apart (0 to 7, default 3). A line or record with two possible partners is skipped with its reason, never guessed. In a dry run it lists the pairs it would match.
 
 Records are named by id or number. Amounts are decimal strings in the main currency. Matching locks the record's amount and date. Up to 50 items per call (auto_match counts as one), saved together or not at all. dry_run: true saves nothing; idempotency_key makes a retried call return the first result.`;
@@ -285,6 +293,7 @@ type MatchPlan = {
 type FromLinesPlan = {
   lines: BankLineBrief[];
   kind: (typeof recordFromLinesKinds)[number];
+  advance?: NonNullable<NonNullable<MatchArgs["create_from_lines"]>[number]["customer_advance"]>;
   category?: AccountBrief;
   otherAccount?: AccountBrief;
   contact?: ContactBrief;
@@ -360,6 +369,31 @@ function runFromLines(
   ctx: AppContext,
   plan: FromLinesPlan,
 ): AppResult<BankValue> {
+  if (plan.advance && plan.contact) {
+    const line = plan.lines[0];
+    const created = createAdvanceFromLine(ctx, line.id, {
+      requestId: plan.advance.request_id,
+      contactId: plan.contact.id,
+      quoteId: plan.advance.quotation_id,
+      reference: plan.advance.reference ?? "",
+      confirmNew: plan.advance.confirm_new ?? false,
+    });
+    if (!created.ok) return created;
+    const record = created.value;
+    return ok({
+      record: {
+        id: record.id,
+        no: recordNo(record),
+        kind: "payment",
+        date: record.date,
+        description: record.description,
+        amount: money(toMinor(record.amount, 1)),
+        v: recordVersion(ctx.db, record.id),
+      },
+      currency: mainCurrency(ctx.db),
+      lines: [{ line: lineRef(line.id), v: statementLineVersion(ctx.db, line.id) }],
+    });
+  }
   const before = new Map(
     plan.allocate.map((a) => [
       a.line.movementId,
@@ -607,6 +641,16 @@ const matchBankLines = defineWriteTool({
           item.contact === undefined
             ? undefined
             : refs.contact(item.contact, `${path}.contact`);
+        if (item.customer_advance &&
+            (item.kind !== "payment" || item.lines.length !== 1 || !item.contact || item.allocate?.length ||
+             item.direction || item.settlement_account || item.category || item.other_account ||
+             item.date || item.description || item.tax)) {
+          refs.invalid(
+            `${path}.customer_advance`,
+            "A customer advance takes one incoming statement line and one contact.",
+            "Send kind payment, lines, contact and customer_advance. Put the payment reference in customer_advance.",
+          );
+        }
         if (item.tax && item.kind !== "expense")
           refs.invalid(
             `${path}.tax`,
@@ -655,6 +699,7 @@ const matchBankLines = defineWriteTool({
           {
             lines,
             kind: item.kind,
+            advance: item.customer_advance,
             category,
             otherAccount,
             contact,

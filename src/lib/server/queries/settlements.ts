@@ -15,6 +15,7 @@ import {
   accounts,
   accountDefaults,
   contacts,
+  customerAdvanceEntries,
   invoices,
   ledgerMovements,
   ledgerRecords,
@@ -58,10 +59,25 @@ function savedAccountId(db: LedgerDb, purpose: number): number | null {
   );
 }
 
+/** An advance application affects dated receivables only from its posting date. */
+function allocationAt(dateTo?: string) {
+  const active = activeAllocation();
+  if (!dateTo) return active;
+  return sql`${active} AND NOT EXISTS (
+    SELECT 1 FROM ${customerAdvanceEntries}
+    JOIN ledger_movements AS advance_paying ON advance_paying.record_id = ${customerAdvanceEntries.recordId}
+    JOIN ledger_records AS advance_posting ON advance_posting.id = advance_paying.record_id
+    WHERE advance_paying.id = ${settlements.paymentMovementId}
+      AND ${customerAdvanceEntries.kind} = 'application'
+      AND advance_posting.date > ${dateTo}
+  )`;
+}
+
 /** How much of each movement settlements already cover, from either side. */
 export function settledMinorFor(
   db: LedgerDb,
   movementIds: number[],
+  dateTo?: string,
 ): Map<number, Minor> {
   const out = new Map<number, Minor>();
   if (movementIds.length === 0) return out;
@@ -75,7 +91,7 @@ export function settledMinorFor(
     .from(settlements)
     .where(
       and(
-        activeAllocation(),
+        allocationAt(dateTo),
         or(
           inArray(settlements.paymentMovementId, movementIds),
           inArray(settlements.owedMovementId, movementIds),
@@ -179,7 +195,7 @@ function collectOutstanding(
   // zero. Apply before LIMIT so fully paid items do not consume a page.
   const remaining = sql<number>`max(0, abs(${ledgerMovements.amountMinor}) - coalesce((
     SELECT sum(${settlements.amountMinor}) FROM ${settlements}
-    WHERE ${activeAllocation()} AND (${settlements.owedMovementId} = ${ledgerMovements.id}
+    WHERE ${allocationAt(filters.dateTo)} AND (${settlements.owedMovementId} = ${ledgerMovements.id}
        OR ${settlements.paymentMovementId} = ${ledgerMovements.id})
   ), 0))`;
   if (openOnly) conditions.push(sql`${remaining} > 0`);
@@ -241,6 +257,7 @@ function collectOutstanding(
   const settled = settledMinorFor(
     db,
     rows.map((r) => r.movementId),
+    filters.dateTo,
   );
 
   const items: AgeingItem[] = [];

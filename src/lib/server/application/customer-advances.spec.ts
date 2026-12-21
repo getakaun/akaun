@@ -1,0 +1,493 @@
+import { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DefaultAccountPurpose, StatementDirection } from "$lib/enums.js";
+import { LEAF_PERMISSIONS } from "$lib/permissions/catalog.js";
+import * as schema from "../db/schema.js";
+import { localsFor } from "../permissions/test-locals.js";
+import { seedAccounts } from "../db/seed-accounts.js";
+import { accountDefaultId } from "../services/account-defaults.js";
+import { customerAdvances } from "../queries/customer-advances.js";
+import { getInvoice } from "../queries/invoices.js";
+import { getRecord } from "../queries/ledger.js";
+import {
+  accountTotalsUpTo,
+  balanceSheetReport,
+  profitLossReport,
+} from "../queries/reports.js";
+import { listLineAllocations } from "../queries/reconciliation.js";
+import { outstandingAgeing } from "../queries/settlements.js";
+import { salesPdfData } from "../pdf/sales-pdf.js";
+import { renderPaymentReceipt } from "../pdf/payment-receipt.js";
+import { SETTING_KEYS, setSetting } from "../settings.js";
+import { undoSettlement } from "../services/settlements.js";
+import { getPaymentReceipt, issuePaymentReceipt } from "./payment-receipts.js";
+import { createAdvanceFromLine, setMovementMatches } from "./reconciliation.js";
+import { createRecord, updateRecord } from "./records.js";
+import {
+  convertQuotation,
+  createInvoice,
+  createQuotation,
+  issueInvoice,
+  setQuotationStatus,
+  voidInvoice,
+} from "./sales.js";
+import { runAdvanceAction } from "./customer-advances.js";
+import type { AppContext } from "./context.js";
+
+function value<T>(
+  result: { ok: true; value: T } | { ok: false; reason: string },
+): T {
+  if (!result.ok) throw new Error(result.reason);
+  return result.value;
+}
+
+let sqlite: Database;
+let db: AppContext["db"];
+let ctx: AppContext;
+let bank: number;
+let sales: number;
+let receivable: number;
+let customer: number;
+const depositDate = "2026-10-10";
+const saleDate = "2026-10-20";
+
+beforeEach(() => {
+  sqlite = new Database(":memory:");
+  db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: "drizzle" });
+  sqlite.exec("PRAGMA foreign_keys = ON");
+  db.insert(schema.users)
+    .values({
+      id: 1,
+      username: "owner",
+      email: "owner@example.invalid",
+      passwordHash: "fixture",
+    })
+    .run();
+  ctx = { db, locals: localsFor(LEAF_PERMISSIONS) };
+  seedAccounts(db);
+  bank = accountDefaultId(db, DefaultAccountPurpose.EverydayTransaction)!;
+  sales = accountDefaultId(db, DefaultAccountPurpose.SalesRevenue)!;
+  receivable = accountDefaultId(db, DefaultAccountPurpose.Receivable)!;
+  customer = db
+    .insert(schema.contacts)
+    .values({ entityType: 2, legalName: "Customer Example" })
+    .returning()
+    .get()!.id;
+  setSetting(db, SETTING_KEYS.currencyCode, "MYR");
+  setSetting(db, SETTING_KEYS.companyName, "Example Manufacturing");
+});
+
+afterEach(() => sqlite.close());
+
+function receive(quoteId?: number) {
+  return value(
+    runAdvanceAction(ctx, {
+      kind: "receipt",
+      contactId: customer,
+      bankAccountId: bank,
+      requestId: "deposit",
+      quoteId,
+      date: depositDate,
+      amountMinor: 30_000,
+      reference: "TRANSFER-300",
+      method: "Bank transfer",
+    }),
+  );
+}
+
+function invoice() {
+  const draft = value(
+    createInvoice(ctx, {
+      issueDate: saleDate,
+      contactId: customer,
+      currency: "MYR",
+      lines: [
+        { description: "Manufacturing order", quantity: 1, unitPrice: 1000 },
+      ],
+    }),
+  ).invoice;
+  return value(issueInvoice(ctx, draft.id, { incomeAccountId: sales })).invoice;
+}
+
+function matchLine() {
+  const statement = db
+    .insert(schema.bankStatements)
+    .values({
+      accountId: bank,
+      originalFilename: "bank.csv",
+      storedFilePath: "fixture",
+    })
+    .returning()
+    .get()!;
+  return db
+    .insert(schema.bankStatementLines)
+    .values({
+      statementId: statement.id,
+      date: depositDate,
+      description: "TRANSFER-300",
+      amount: 300,
+      direction: StatementDirection.In,
+    })
+    .returning()
+    .get()!.id;
+}
+
+describe("refundable same-currency advances", () => {
+  it("keeps cash, liability, receivable, revenue and the official receipt in step", async () => {
+    const quote = value(
+      createQuotation(ctx, {
+        issueDate: depositDate,
+        contactId: customer,
+        currency: "MYR",
+        depositTerms: {
+          kind: "percent",
+          value: 3_000,
+          balanceDueDate: saleDate,
+        },
+        lines: [
+          { description: "Manufacturing order", quantity: 1, unitPrice: 1000 },
+        ],
+      }),
+    ).quotation;
+    value(setQuotationStatus(ctx, quote.id, "sent"));
+    value(setQuotationStatus(ctx, quote.id, "accepted"));
+    expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(0);
+
+    const deposit = receive(quote.id);
+    expect(receive(quote.id).id).toBe(deposit.id);
+    const firstReceipt = value(issuePaymentReceipt(ctx, deposit.id));
+    expect(
+      value(issuePaymentReceipt(ctx, deposit.id, "Other")).receiptNumber,
+    ).toBe(firstReceipt.receiptNumber);
+    const frozen = getPaymentReceipt(db, deposit.id)!;
+    expect(frozen.snapshot).toMatchObject({
+      amountMinor: 30_000,
+      companyName: "Example Manufacturing",
+      method: "Bank transfer",
+      quoteNumber: quote.quotationNumber,
+    });
+
+    const control = db
+      .select()
+      .from(schema.accountDefaults)
+      .all()
+      .find(
+        (row) => row.purpose === DefaultAccountPurpose.CustomerAdvances,
+      )!.accountId;
+    const totals = (date: string) =>
+      Object.fromEntries(
+        accountTotalsUpTo(db, date).map((row) => [
+          row.accountId,
+          row.amountMinor,
+        ]),
+      );
+    expect(totals(depositDate)).toMatchObject({
+      [bank]: 30_000,
+      [control]: -30_000,
+    });
+    expect(balanceSheetReport(db, depositDate).owed.lines).toContainEqual(
+      expect.objectContaining({ accountId: control, amountMinor: 30_000 }),
+    );
+    expect(profitLossReport(db, depositDate, depositDate).resultMinor).toBe(0);
+
+    const converted = value(convertQuotation(ctx, quote.id));
+    const draft = getInvoice(db, converted.invoice.invoice.id)!;
+    expect(draft.dueDate).toBe(saleDate);
+    expect(draft.ledgerRecordId).toBeNull();
+    expect(convertQuotation(ctx, quote.id).ok).toBe(false);
+    const sent = value(
+      issueInvoice(ctx, draft.id, { incomeAccountId: sales }),
+    ).invoice;
+    const date = sent.issueDate;
+    expect(totals(date)).toMatchObject({
+      [bank]: 30_000,
+      [control]: -30_000,
+      [receivable]: 100_000,
+      [sales]: -100_000,
+    });
+
+    const applied = value(
+      runAdvanceAction(ctx, {
+        kind: "application",
+        advanceRecordId: deposit.id,
+        invoiceId: sent.id,
+        requestId: "apply",
+        date,
+        amountMinor: 30_000,
+      }),
+    );
+    expect(
+      applied.movements.map((movement) => movement.accountId),
+    ).not.toContain(bank);
+    expect(totals(date)).toMatchObject({
+      [bank]: 30_000,
+      [receivable]: 70_000,
+      [sales]: -100_000,
+    });
+    expect(totals(date)[control] ?? 0).toBe(0);
+    const partPaid = getInvoice(db, sent.id)!;
+    expect(partPaid).toMatchObject({
+      advanceAppliedMinor: 30_000,
+      outstandingMinor: 70_000,
+    });
+    expect(
+      salesPdfData("invoice", partPaid, {
+        companyName: "Example",
+        companyAddress: "",
+        companyRegistrationNo: "",
+      }).document,
+    ).toMatchObject({ total: 1000, advanceApplied: 300, amountDue: 700 });
+    expect(
+      outstandingAgeing(db, { direction: "owed-to-us" }).totalOutstandingMinor,
+    ).toBe(70_000);
+
+    const closing = value(
+      createRecord(ctx, {
+        kind: "payment",
+        direction: "we-receive",
+        contactId: customer,
+        date,
+        currency: "MYR",
+        exchangeRate: 1,
+        description: "Final payment",
+        amount: 700,
+        paidFromAccountId: bank,
+        settlements: [
+          { owedMovementId: sent.owedMovementId!, amountMinor: 70_000 },
+        ],
+      }),
+    );
+    expect(
+      value(issuePaymentReceipt(ctx, closing.record.id)).receiptNumber,
+    ).not.toBe(firstReceipt.receiptNumber);
+    expect(totals(date)).toMatchObject({ [bank]: 100_000, [sales]: -100_000 });
+    expect(totals(date)[control] ?? 0).toBe(0);
+    expect(totals(date)[receivable] ?? 0).toBe(0);
+    expect(profitLossReport(db, depositDate, date).resultMinor).toBe(100_000);
+    expect(getInvoice(db, sent.id)?.paid).toBe(true);
+    expect(totals(depositDate)).toMatchObject({
+      [bank]: 30_000,
+      [control]: -30_000,
+    });
+    for (const record of db.select().from(schema.ledgerRecords).all())
+      expect(
+        getRecord(db, record.id)?.movements.reduce(
+          (sum, movement) => sum + movement.amountMinor,
+          0,
+        ),
+      ).toBe(0);
+    setSetting(db, SETTING_KEYS.companyName, "Renamed Company");
+    expect(getPaymentReceipt(db, deposit.id)).toEqual(frozen);
+    const pdf = await renderPaymentReceipt(
+      frozen.receiptNumber,
+      frozen.issueDate,
+      frozen.snapshot,
+      false,
+    );
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(issuePaymentReceipt(ctx, applied.id).ok).toBe(false);
+    expect(updateRecord(ctx, deposit.id, { description: "Overwrite" }).ok).toBe(
+      false,
+    );
+  });
+
+  it("matches a manual payment or posts an unmatched bank line once", () => {
+    const deposit = receive();
+    const lineId = matchLine();
+    const input = {
+      contactId: customer,
+      requestId: "bank-manual",
+      reference: "",
+      confirmNew: false,
+    };
+    expect(createAdvanceFromLine(ctx, lineId, input).ok).toBe(false);
+    const cash = deposit.movements.find((m) => m.accountId === bank)!;
+    value(setMovementMatches(ctx, cash.id, [{ lineId, amount: 300 }]));
+    expect(listLineAllocations(db, lineId)[0]?.movementId).toBe(cash.id);
+    expect(createAdvanceFromLine(ctx, lineId, input).ok).toBe(false);
+    expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(1);
+
+    const newLineId = matchLine();
+    const posted = value(
+      createAdvanceFromLine(ctx, newLineId, { ...input, requestId: "new" }),
+    );
+    expect(
+      value(
+        createAdvanceFromLine(ctx, newLineId, { ...input, requestId: "new" }),
+      ).id,
+    ).toBe(posted.id);
+    expect(
+      createAdvanceFromLine(ctx, newLineId, { ...input, requestId: "another" })
+        .ok,
+    ).toBe(false);
+    expect(customerAdvances(db, { contactId: customer })).toHaveLength(2);
+  });
+
+  it("keeps receipts tied to their original cash and refuses wrong-customer and foreign invoices", () => {
+    const deposit = receive();
+    const second = value(
+      runAdvanceAction(ctx, {
+        kind: "receipt",
+        contactId: customer,
+        bankAccountId: bank,
+        date: depositDate,
+        requestId: "deposit-two",
+        amountMinor: 10_000,
+        reference: "SECOND",
+      }),
+    );
+    const other = db
+      .insert(schema.contacts)
+      .values({
+        entityType: 2,
+        legalName: "Other Customer",
+      })
+      .returning()
+      .get()!.id;
+    const makeInvoice = (
+      contactId: number,
+      currency: string,
+      exchangeRate: number,
+    ) => {
+      const draft = value(
+        createInvoice(ctx, {
+          issueDate: saleDate,
+          contactId,
+          currency,
+          exchangeRate,
+          lines: [{ description: "Order", quantity: 1, unitPrice: 1000 }],
+        }),
+      ).invoice;
+      return value(issueInvoice(ctx, draft.id, { incomeAccountId: sales }))
+        .invoice;
+    };
+    const apply = {
+      kind: "application" as const,
+      advanceRecordId: deposit.id,
+      date: saleDate,
+      amountMinor: 10_000,
+      requestId: "apply-multiple",
+    };
+    expect(
+      runAdvanceAction(ctx, {
+        ...apply,
+        invoiceId: makeInvoice(other, "MYR", 1).id,
+      }).ok,
+    ).toBe(false);
+    expect(
+      runAdvanceAction(ctx, {
+        ...apply,
+        invoiceId: makeInvoice(customer, "USD", 4.7).id,
+      }).ok,
+    ).toBe(false);
+    const sent = makeInvoice(customer, "MYR", 1);
+    value(runAdvanceAction(ctx, { ...apply, invoiceId: sent.id }));
+    value(
+      runAdvanceAction(ctx, {
+        ...apply,
+        advanceRecordId: second.id,
+        requestId: "apply-second",
+        invoiceId: sent.id,
+      }),
+    );
+    expect(getInvoice(db, sent.id)?.outstandingMinor).toBe(80_000);
+    expect(
+      customerAdvances(db, { contactId: customer }).map(
+        (row) => row.unappliedMinor,
+      ),
+    ).toEqual([20_000, 0]);
+    value(issuePaymentReceipt(ctx, deposit.id));
+    expect(getPaymentReceipt(db, deposit.id)?.snapshot.invoiceNumbers).toEqual([
+      sent.invoiceNumber,
+    ]);
+    expect(getPaymentReceipt(db, deposit.id)?.snapshot.amountMinor).toBe(
+      30_000,
+    );
+  });
+
+  it("guards capacity and closed dates and preserves history when unapplying and refunding", () => {
+    const deposit = receive();
+    const sent = invoice();
+    const applyDate = "2026-10-21";
+    const apply = {
+      kind: "application" as const,
+      advanceRecordId: deposit.id,
+      invoiceId: sent.id,
+      date: applyDate,
+      requestId: "apply-part",
+      amountMinor: 20_000,
+    };
+    expect(runAdvanceAction(ctx, { ...apply, amountMinor: 30_001 }).ok).toBe(
+      false,
+    );
+    expect(
+      runAdvanceAction({ db, locals: localsFor(["invoices.read"]) }, apply).ok,
+    ).toBe(false);
+    setSetting(db, SETTING_KEYS.accountingClosedThrough, depositDate);
+    const application = value(runAdvanceAction(ctx, apply));
+    expect(getInvoice(db, sent.id)?.outstandingMinor).toBe(80_000);
+    expect(
+      outstandingAgeing(db, {
+        direction: "owed-to-us",
+        dateTo: depositDate,
+        asOf: depositDate,
+      }).totalOutstandingMinor,
+    ).toBe(0);
+    expect(
+      outstandingAgeing(db, {
+        direction: "owed-to-us",
+        dateTo: saleDate,
+        asOf: saleDate,
+      }).totalOutstandingMinor,
+    ).toBe(100_000);
+    expect(
+      outstandingAgeing(db, {
+        direction: "owed-to-us",
+        dateTo: applyDate,
+        asOf: applyDate,
+      }).totalOutstandingMinor,
+    ).toBe(80_000);
+    for (const settlement of db.select().from(schema.settlements).all())
+      expect(
+        undoSettlement(
+          db,
+          settlement.id,
+          1,
+          [],
+          "Keep the whole posting linked.",
+        ).ok,
+      ).toBe(false);
+    const reverse = {
+      kind: "reverse" as const,
+      recordId: application.id,
+      reason: "Customer changed the invoice allocation.",
+    };
+    setSetting(db, SETTING_KEYS.accountingClosedThrough, applyDate);
+    expect(runAdvanceAction(ctx, reverse).ok).toBe(false);
+    expect(getInvoice(db, sent.id)?.outstandingMinor).toBe(80_000);
+    setSetting(db, SETTING_KEYS.accountingClosedThrough, depositDate);
+    value(runAdvanceAction(ctx, reverse));
+    expect(getInvoice(db, sent.id)?.outstandingMinor).toBe(100_000);
+    value(voidInvoice(ctx, sent.id, { reissue: false }));
+    expect(db.select().from(schema.settlements).all()).toHaveLength(2);
+    value(
+      runAdvanceAction(ctx, {
+        kind: "refund",
+        advanceRecordId: deposit.id,
+        bankAccountId: bank,
+        date: saleDate,
+        requestId: "refund",
+        amountMinor: 12_000,
+      }),
+    );
+    expect(customerAdvances(db, { contactId: customer })[0]).toMatchObject({
+      receivedMinor: 30_000,
+      appliedMinor: 0,
+      refundedMinor: 12_000,
+      unappliedMinor: 18_000,
+    });
+  });
+});

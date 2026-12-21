@@ -1,3 +1,5 @@
+import { requiredDepositMinor } from "$lib/sales/deposit-terms.js";
+import { fmtDate, fmtMoney } from "./layout.js";
 import { existsSync } from "fs";
 import { join } from "path";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -125,11 +127,18 @@ export function salesPdfData(
 
   if (kind === "quotation") {
     const quotation = doc as Quotation;
+    const terms = quotation.depositTerms;
+    const gross = toMinor(quotation.total, 1);
+    const required = terms ? requiredDepositMinor(gross, terms) : 0;
+    const schedule = terms
+      ? `Refundable deposit required: ${fmtMoney(required / 100, quotation.currency)}. Remaining ${fmtMoney((gross - required) / 100, quotation.currency)} due ${terms.balanceDueDate ? fmtDate(terms.balanceDueDate) : "on delivery"}.`
+      : null;
     return {
       document: {
         ...common,
         quotationNumber: quotation.quotationNumber,
         expiryDate: quotation.expiryDate,
+        terms: [schedule, common.terms].filter(Boolean).join("\n\n") || null,
       },
       settings,
       docTypeLabel: "QUOTATION",
@@ -148,6 +157,7 @@ export function salesPdfData(
       paid: invoice.status !== InvoiceStatus.Cancelled && invoice.paid,
       ...invoicePdfAmounts(invoice),
       settlements: invoice.settlements,
+      advanceApplied: (invoice.advanceAppliedMinor ?? 0) / 100,
     },
     settings,
     docTypeLabel: "INVOICE",

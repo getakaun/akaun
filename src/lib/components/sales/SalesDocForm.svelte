@@ -7,6 +7,7 @@
 	import { Textarea } from '$lib/components/ui/textarea/index.js';
 	import { mainCurrency } from '$lib/currency-state.svelte.js';
 	import { CURRENCIES } from '$lib/currency.js';
+	import { parseMinor } from '$lib/money-input.js';
 	import { EntityType } from '$lib/enums.js';
 	import { addDaysISO, daysBetweenISO, localToday } from '$lib/local-date.js';
 	import { isQuotationSealed } from '$lib/sales/status.js';
@@ -79,6 +80,9 @@
 	let exchangeRate = $state('1');
 	let notes = $state('');
 	let terms = $state('');
+	let depositKind = $state<'none' | 'percent' | 'fixed'>('none');
+	let depositValue = $state('');
+	let depositBalanceDue = $state('');
 	let reference = $state('');
 	let lines = $state<LineInput[]>([]);
 	let rateFetching = $state(false);
@@ -135,6 +139,7 @@
 			notes,
 			terms,
 			reference,
+			depositKind, depositValue, depositBalanceDue,
 			lines
 		]);
 	}
@@ -156,6 +161,10 @@
 		exchangeRate = from ? String(from.exchangeRate) : '1';
 		notes = from?.notes ?? '';
 		terms = from?.terms ?? '';
+		const deposit = from && 'depositTerms' in from ? from.depositTerms : null;
+		depositKind = deposit?.kind ?? 'none';
+		depositValue = deposit ? (deposit.value / 100).toFixed(2) : '';
+		depositBalanceDue = deposit?.balanceDueDate ?? '';
 		reference = from?.reference ?? '';
 		lines = from
 			? from.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
@@ -216,6 +225,12 @@
 	export function blockedBy(): string | null {
 		// What a sealed document could be blocked on is fixed, and was fine when sent.
 		if (sealed) return null;
+		if (kind === 'quotation' && depositKind !== 'none') {
+			const deposit = parseMinor(depositValue);
+			if (currency !== mainCurrency()) return 'Use the book currency for a refundable deposit.';
+			if (!deposit.ok || deposit.minor <= 0 || (depositKind === 'percent' && deposit.minor > 10_000))
+				return 'Enter a valid deposit amount or percentage.';
+		}
 		if (!contactId && !contactName) return 'Choose a customer.';
 		if (!lines.some((l) => l.description.trim())) return 'Add at least one line item.';
 		// A blank line is dropped on save; one with a price is not blank, and
@@ -235,8 +250,14 @@
 			reference: reference || null
 		};
 		if (sealed) return wording;
+		const deposit = parseMinor(depositValue);
 		return {
 			...wording,
+			...(kind === 'quotation' ? {
+				depositTerms: depositKind !== 'none' && deposit.ok
+					? { kind: depositKind, value: deposit.minor, balanceDueDate: depositBalanceDue || null }
+					: null
+			} : {}),
 			issueDate,
 			contactId: resolvedContactId,
 			currency,
@@ -408,6 +429,29 @@
 	<LineItemEditor bind:lines currency={currency} disabled={sealed} />
 </section>
 
+{#if kind === 'quotation' && !sealed}
+	<section class="detail-card">
+		<div class="detail-card-head"><span class="detail-card-title">Refundable deposit</span></div>
+		<label class="field">
+			<span class="field-label">Deposit required</span>
+			<select bind:value={depositKind} class="h-9 rounded-md border bg-card px-2">
+				<option value="none">No deposit</option>
+				<option value="percent">Percentage</option>
+				<option value="fixed">Fixed amount</option>
+			</select>
+		</label>
+		{#if depositKind !== 'none'}
+			<label class="field">
+				<span class="field-label">{depositKind === 'percent' ? 'Deposit percentage' : 'Deposit amount (' + currency + ')'}</span>
+				<Input inputmode="decimal" bind:value={depositValue} />
+			</label>
+			<label class="field">
+				<span class="field-label">Balance due date (leave blank for delivery)</span>
+				<Input type="date" bind:value={depositBalanceDue} />
+			</label>
+		{/if}
+	</section>
+{/if}
 <section class="detail-card">
 	<div class="detail-card-head"><span class="detail-card-title">Notes and terms</span></div>
 	<div class="field">

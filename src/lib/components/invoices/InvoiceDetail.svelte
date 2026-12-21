@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CustomerAdvanceAction from "$lib/components/records/CustomerAdvanceAction.svelte";
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -363,8 +364,12 @@
 				<div class="detail-list">
 					<div class="detail-row">
 						<div class="detail-key">Amount received</div>
-						<div class="detail-val num">{formatMinor(invoice.paidMinor)}</div>
+						<div class="detail-val num">{formatMinor(invoice.paidMinor - invoice.advanceAppliedMinor)}</div>
 					</div>
+					{#if invoice.advanceAppliedMinor > 0}
+						<div class="detail-row"><div class="detail-key">Deposit applied</div>
+							<div class="detail-val num">{formatMinor(invoice.advanceAppliedMinor)}</div></div>
+					{/if}
 					<div class="detail-row">
 						<div class="detail-key">Outstanding</div>
 						<div class="detail-val num" class:strong={invoice.outstandingMinor > 0}>
@@ -372,6 +377,32 @@
 						</div>
 					</div>
 				</div>
+			</section>
+		{/if}
+
+		{#if data.advances.length && invoice.status !== InvoiceStatus.Cancelled}
+			<section class="detail-card">
+				<div class="detail-card-head"><span class="detail-card-title">Customer advances</span></div>
+				{#each data.advances as advance (advance.recordId)}
+					<div class="mb-3">
+						<a class="related-link" href={resolve('/(app)/records/[id]', { id: String(advance.recordId) })}>
+							{advance.number ?? 'Customer advance'}
+						</a>
+						{#if advance.quoteId && advance.quoteId === invoice.sourceQuotationId}<p>Linked to source quotation</p>{/if}
+						{#each advance.activity as entry (entry.recordId)}
+							<p><a class="related-link" href={resolve('/(app)/records/[id]', { id: String(entry.recordId) })}>
+								{formatMinor(entry.amountMinor)} applied
+							</a></p>
+						{/each}
+						{#if advance.unappliedMinor > 0}
+							<p>{formatMinor(advance.unappliedMinor)} available</p>
+							{#if canRecordPayment && invoice.outstandingMinor > 0}
+								<CustomerAdvanceAction kind="application" recordId={advance.recordId} invoiceId={invoice.id}
+									maxMinor={Math.min(invoice.outstandingMinor, advance.unappliedMinor)} />
+							{/if}
+						{/if}
+					</div>
+				{/each}
 			</section>
 		{/if}
 
@@ -462,7 +493,7 @@
 <ConfirmDialog
 	bind:open={issueConfirmOpen}
 	title="Mark invoice {invoice.invoiceNumber} as sent?"
-	description="This posts the amount to accounts receivable and to revenue on the issue date. After this, you cannot change the customer, date, currency or line items. You can cancel the invoice, but you cannot delete it."
+	description={`This posts the amount to accounts receivable and revenue on ${formatDate(invoice.issueDate)}.${data.advances.length ? " For a sale recognised on delivery, check that this is the delivery date." : ""} Sending fixes the customer, date, currency and line items.`}
 	confirmLabel="Mark as sent"
 	onConfirm={issue}
 />

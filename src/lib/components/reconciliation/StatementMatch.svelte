@@ -24,6 +24,7 @@
     Trash2,
     X,
   } from "@lucide/svelte";
+  import CustomerAdvanceForm from "$lib/components/records/CustomerAdvanceForm.svelte";
   import { toast } from "svelte-sonner";
   import * as Sheet from "$lib/components/ui/sheet/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
@@ -104,6 +105,7 @@
   let deferredAction = $state<(() => void) | null>(null);
   let editingLineId = $state<number | null>(null);
   // "Record this as a transfer from another account" (FR-023).
+  let advanceLine = $state<StatementLine | null>(null);
   let transferLineId = $state<number | null>(null);
   let transferAccountId = $state<number | null>(null);
   let transferDescription = $state("");
@@ -1192,7 +1194,11 @@
                       onclick={() => openTransfer(line)}
                       ><ArrowLeftRight size={13} />Record as a transfer from
                       another account</button
-                    >{/if}{#if data.permissions.delete}<button
+                    >{/if}{#if data.canRecordAdvance && line.allocatedAmount < CENT && line.direction === StatementDirection.In}
+                    <button class="line-transfer" type="button" onclick={() => (advanceLine = line)}>
+                      <Banknote size={13} />Record customer advance
+                    </button>
+                  {/if}{#if data.permissions.delete}<button
                       class="line-delete"
                       type="button"
                       onclick={() => {
@@ -1476,6 +1482,20 @@
       </footer>
     </section>{/if}
 {/snippet}
+<Sheet.Root open={!!advanceLine} onOpenChange={(open) => { if (!open) advanceLine = null; }}>
+  <Sheet.Content side={panelSide} class="recon-sheet" style="gap:0; width:500px; max-width:95vw;">
+    <div class="sheet-head">
+      <Sheet.Title>Record customer advance</Sheet.Title>
+      <Sheet.Close class="sheet-close" aria-label="Close customer advance"><X size={16} /></Sheet.Close>
+    </div>
+    {#if advanceLine}
+      <div class="upload-body">
+        <CustomerAdvanceForm currency={data.currency} viewQuotes={data.canReadQuotes} bankLine={advanceLine}
+          onSaved={async () => { advanceLine = null; toast.success("Advance recorded and matched"); await invalidateAll(); }} />
+      </div>
+    {/if}
+  </Sheet.Content>
+</Sheet.Root>
 <Sheet.Root
   open={!!transferLine}
   onOpenChange={(open) => {

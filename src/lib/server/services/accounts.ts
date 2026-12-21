@@ -234,6 +234,12 @@ function patchAccountInTransaction(
   const existing = db.select().from(accounts).where(eq(accounts.id, id)).get();
   if (!existing) return { ok: false, reason: "That account no longer exists." };
 
+  if ((patch.active === false || (patch.type !== undefined && patch.type !== existing.type) ||
+      (patch.subType !== undefined && patch.subType !== existing.subType)) &&
+      db.select({ id: accountDefaults.accountId }).from(accountDefaults)
+        .where(and(eq(accountDefaults.accountId, id), eq(accountDefaults.purpose, DefaultAccountPurpose.CustomerAdvances))).get())
+    return { ok: false, reason: "The Customer advances control account must stay an active current liability." };
+
   const name = patch.name?.trim();
   if (patch.name !== undefined && !name) {
     return { ok: false, reason: "Give the account a name." };

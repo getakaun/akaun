@@ -1,3 +1,4 @@
+import { isAdvanceMovement } from "../queries/customer-advances.js";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   ledgerMovements,
@@ -48,6 +49,7 @@ export function createSettlements(
   allocations: AllocationRequest[],
   /** For a caller running this inside its own transaction (see `DeferredEmits`). */
   deferredEmits?: DeferredEmits,
+  advanceAccountId?: number,
 ): Refusable<number[]> {
   if (allocations.length === 0) {
     return {
@@ -97,24 +99,28 @@ export function createSettlements(
   )
     return { ok: false, reason: VOIDED_RECORD_REASON };
 
+  if (advanceAccountId === undefined &&
+      isAdvanceMovement(db, [paymentMovementId, ...allocations.map((entry) => entry.owedMovementId)]))
+    return { ok: false, reason: "Use the customer advance action to apply or refund these funds." };
+
   const receivable = requireAccountDefault(
     db,
     DefaultAccountPurpose.Receivable,
   );
-  if (!receivable.ok) return receivable;
+  if (!receivable.ok && advanceAccountId === undefined) return receivable;
   const payable = requireAccountDefault(db, DefaultAccountPurpose.Payable);
-  if (!payable.ok) return payable;
+  if (!payable.ok && advanceAccountId === undefined) return payable;
   const reimbursementPayable = requireAccountDefault(
     db,
     DefaultAccountPurpose.ReimbursementsPayable,
   );
   if (
-    settlementDirectionForAccount(payment.accountId, {
-      receivableAccountId: receivable.value,
-      payableAccountId: payable.value,
-    }) === null &&
-    (!reimbursementPayable.ok ||
-      payment.accountId !== reimbursementPayable.value)
+    advanceAccountId !== undefined ? payment.accountId !== advanceAccountId :
+      settlementDirectionForAccount(payment.accountId, {
+        receivableAccountId: receivable.ok ? receivable.value : 0,
+        payableAccountId: payable.ok ? payable.value : 0,
+      }) === null &&
+      (!reimbursementPayable.ok || payment.accountId !== reimbursementPayable.value)
   ) {
     return {
       ok: false,
@@ -163,7 +169,7 @@ export function createSettlements(
         .where(eq(ledgerRecords.id, owedRecordId))
         .get();
       const reimbursement =
-        payment.accountId === payable.value &&
+        advanceAccountId === undefined && payable.ok && payment.accountId === payable.value &&
         payment.amountMinor > 0 &&
         owed.amountMinor < 0 &&
         owedRecord?.kind === LedgerRecordKind.Expense &&
@@ -280,6 +286,7 @@ export function undoSettlement(
   deferredEmits?: DeferredEmits,
   reason?: string,
   reimbursementReversal = false,
+  advanceReversal = false,
 ): Refusable<number[]> {
   const trimmedReason = reason?.trim() ?? "";
   if (trimmedReason.length < 10 || trimmedReason.length > 2000)
@@ -291,6 +298,9 @@ export function undoSettlement(
   if (!existing) {
     return { ok: false, reason: "That settlement has already been undone." };
   }
+
+  if (!advanceReversal && isAdvanceMovement(db, [existing.paymentMovementId, existing.owedMovementId]))
+    return { ok: false, reason: "Reverse the customer advance application or refund as a whole." };
 
   const sourceId = recordIdsForSettlement(
     db,

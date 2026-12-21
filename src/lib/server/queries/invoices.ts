@@ -1,3 +1,4 @@
+import { customerAdvanceEntries } from "../db/schema.js";
 import {
   and,
   asc,
@@ -480,6 +481,14 @@ export function getInvoice(db: Db, id: number) {
       ? []
       : settlementsForRecord(db as LedgerDb, row.ledgerRecordId);
 
+  const applicationIds = settlements.length
+    ? new Set(db.select({ id: customerAdvanceEntries.recordId }).from(customerAdvanceEntries)
+        .where(eq(customerAdvanceEntries.invoiceId, id)).all().map((entry) => entry.id))
+    : new Set<number>();
+  const advanceAppliedMinor = settlements.reduce(
+    (sum, entry) => sum + (applicationIds.has(entry.otherRecordId) ? entry.amountMinor : 0), 0,
+  );
+
   return {
     ...row,
     ...state,
@@ -489,6 +498,7 @@ export function getInvoice(db: Db, id: number) {
         : (closedInvoicePostings(db, [row]).get(row.ledgerRecordId) ?? null),
     lines,
     settlements,
+    advanceAppliedMinor,
     isOverdue: deriveOverdue(row, state.paid),
     ...reissueLinks(db, row),
   };

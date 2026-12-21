@@ -209,22 +209,25 @@ export function renderCompact(
   });
   y = doc.y + 12;
 
+  if (data.statusStamp !== "VOID" && (docu.advanceApplied ?? 0) > 0) {
+    doc.font(fonts.bold).fontSize(8).fillColor(C.dark)
+      .text(`Deposit applied: ${fmtMoney(docu.advanceApplied ?? 0, docu.currency)}`, totalsX, y, { width: totalsW, align: "right" });
+    y = doc.y + 2;
+  }
   // Nothing is paid on, or due from, a cancelled invoice.
   if (
     data.statusStamp !== "VOID" &&
     docu.amountPaid !== undefined &&
     docu.amountPaid > 0
   ) {
-    doc
-      .font(fonts.bold)
-      .fontSize(8)
-      .fillColor(C.green)
-      .text(`Paid: ${fmtMoney(docu.amountPaid, docu.currency)}`, totalsX, y, {
-        width: totalsW,
-        align: "right",
-      });
-    y = doc.y + 2;
-    if (docu.amountDue !== undefined && docu.amountDue > 0) {
+    const advance = docu.advanceApplied ?? 0;
+    const otherPayments = docu.amountPaid - advance;
+    if (otherPayments > 0.005) {
+      doc.font(fonts.bold).fontSize(8).fillColor(C.green)
+        .text(`${advance > 0 ? "Other payments" : "Paid"}: ${fmtMoney(otherPayments, docu.currency)}`, totalsX, y, { width: totalsW, align: "right" });
+      y = doc.y + 2;
+    }
+    if (docu.amountDue !== undefined && (docu.amountDue > 0 || advance > 0)) {
       doc
         .font(fonts.bold)
         .fontSize(8)

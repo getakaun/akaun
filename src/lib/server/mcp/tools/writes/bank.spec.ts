@@ -405,6 +405,59 @@ describe("match_bank_lines and unmatch_bank_lines", () => {
 });
 
 describe("create_from_lines payments (review finding 2)", () => {
+  it(
+    "creates a refundable advance once and keeps the dry run read-only",
+    async () => {
+      const { book, call } = await open();
+      const customer = book.db
+        .insert(schema.contacts)
+        .values({ entityType: 2, legalName: "Advance Customer" })
+        .returning()
+        .get()!;
+      const line = book.db
+        .insert(schema.bankStatementLines)
+        .values({
+          statementId: book.manifest.statements.bank,
+          date: `${book.manifest.statementMonth}-24`,
+          direction: StatementDirection.In,
+          amount: 312.34,
+          description: "Customer advance",
+        })
+        .returning()
+        .get()!;
+      const args = {
+        create_from_lines: [
+          {
+            kind: "payment",
+            lines: [`L${line.id}`],
+            contact: customer.id,
+            customer_advance: { request_id: "deposit-fixture" },
+          },
+        ],
+      };
+      const before = records(book);
+      expect(
+        (await call("akaun_match_bank_lines", { ...args, dry_run: true }))
+          .isError,
+      ).toBe(false);
+      expect(records(book)).toBe(before);
+      const saved = await call("akaun_match_bank_lines", args);
+      expect(saved.isError).toBe(false);
+      const entry = getRecord(book.db, saved.body.items[0].record.id)!;
+      const account = accountDefaultId(
+        book.db,
+        DefaultAccountPurpose.CustomerAdvances,
+      );
+      expect(
+        entry.movements.find((move) => move.accountId === account)?.amountMinor,
+      ).toBe(-31_234);
+      const replay = await call("akaun_match_bank_lines", args);
+      expect(replay.body.items[0].record.id).toBe(entry.id);
+      expect(records(book)).toBe(before + 1);
+    },
+    SLOW,
+  );
+
   /** A new supplier we paid 200.00 nothing was owed for, and their 200.00 refund on the bank statement. */
   function overpaidSupplier(book: EvalBook) {
     const m = book.manifest;

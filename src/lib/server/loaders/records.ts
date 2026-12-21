@@ -1,3 +1,6 @@
+import { getQuotation, listQuotations } from "../queries/quotations.js";
+import { advanceEntry, customerAdvances } from "../queries/customer-advances.js";
+import { canIssueReceipt, getPaymentReceipt } from "../application/payment-receipts.js";
 import { depreciationRecordReason } from "../queries/depreciation.js";
 import { recordRelations } from "../queries/reimbursements.js";
 import { readFixedAssets } from "../application/fixed-assets.js";
@@ -23,7 +26,7 @@ import {
   getInvoice,
   invoiceIdsForLedgerRecords,
 } from "$lib/server/queries/invoices.js";
-import { LedgerRecordKind } from "$lib/enums.js";
+import { LedgerRecordKind, QuotationStatus } from "$lib/enums.js";
 import type { RecordView } from "$lib/server/ledger/types.js";
 import {
   removeRecord,
@@ -108,7 +111,25 @@ export function loadRecordDetail(locals: App.Locals, id: number) {
       }
     : null;
 
+  const advance = advanceEntry(db, id);
+  const receipt = getPaymentReceipt(db, id);
   return {
+    advance: advance ? {
+      kind: advance.kind,
+      advanceRecordId: advance.advanceRecordId,
+      quoteId: can(locals, "quotations.read") ? advance.quoteId : null,
+      invoiceId: can(locals, "invoices.read") ? advance.invoiceId : null,
+      balance: advance.kind === "receipt" ? customerAdvances(db, { recordId: id })[0] ?? null : null,
+      linkableQuotes: advance.kind === "receipt" && record.contactId &&
+        can(locals, "records.update") && can(locals, "quotations.read")
+        ? listQuotations(db, { contactId: record.contactId, limit: 500 })
+            .filter((quote) => quote.currency === record.currency && quote.exchangeRate === 1 &&
+              [QuotationStatus.Accepted, QuotationStatus.Converted].some((status) => status === quote.status))
+            .map((quote) => ({ id: quote.id, number: quote.quotationNumber }))
+        : null,
+    } : null,
+    receipt: receipt ? { number: receipt.receiptNumber, issueDate: receipt.issueDate } : null,
+    canIssueReceipt: can(locals, "records.create") && canIssueReceipt(db, record),
     assetData,
     fixedAssetDeletionReason: assetRecordDeletionReason(db, id),
     record,
@@ -227,7 +248,21 @@ export function loadPaymentNew(locals: App.Locals, url: URL) {
   let preselectMovementId: number | null = null;
   let returnTo: { href: string; label: string } | null = null;
 
-  const invoiceId = positiveIdParam(url, "invoice");
+  const advanceMode = url.searchParams.has("advance");
+  const quoteId = positiveIdParam(url, "quote");
+  const quote = advanceMode && quoteId && can(locals, "quotations.read") ? getQuotation(db, quoteId) : null;
+  const sourceQuote = quote && quote.contactId && quote.currency === mainCurrencyCode(db) &&
+    quote.exchangeRate === 1 && [QuotationStatus.Accepted, QuotationStatus.Converted].some((status) => status === quote.status)
+      ? { id: quote.id, quotationNumber: quote.quotationNumber, contactId: quote.contactId, contactName: quote.contactName }
+      : null;
+  if (advanceMode) {
+    direction = "we-receive";
+    if (sourceQuote) {
+      contactId = sourceQuote.contactId;
+      returnTo = { href: `/quotations/${sourceQuote.id}`, label: sourceQuote.quotationNumber };
+    }
+  }
+  const invoiceId = advanceMode ? null : positiveIdParam(url, "invoice");
   const invoice =
     invoiceId !== null && can(locals, "invoices.read")
       ? getInvoice(db, invoiceId)
@@ -254,6 +289,10 @@ export function loadPaymentNew(locals: App.Locals, url: URL) {
   }
 
   return {
+    advanceMode,
+    sourceQuote,
+    viewQuotes: can(locals, "quotations.read"),
+    readRecords: can(locals, "records.read"),
     contactId,
     direction,
     preselectMovementId,

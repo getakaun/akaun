@@ -398,8 +398,21 @@ export function renderClassic(
   y += 14.25;
 
   if (isInvoice && !isVoid) {
-    const label = docu.paid ? "Amount paid" : "Amount due";
-    const amount = docu.paid
+    const hasAdvance = (docu.advanceApplied ?? 0) > 0;
+    if (hasAdvance) {
+      doc.font(fonts.regular).fontSize(9).fillColor(C.dark)
+        .text("Deposit applied", totalsX, y, { width: totalsLabelW });
+      doc.text(fmtMoney(docu.advanceApplied ?? 0, docu.currency), AMOUNT_X, y, { width: AMOUNT_W, align: "right" });
+      y += 14.25;
+      const otherPayments = (docu.amountPaid ?? 0) - (docu.advanceApplied ?? 0);
+      if (otherPayments > 0.005) {
+        doc.text("Other payments", totalsX, y, { width: totalsLabelW });
+        doc.text(fmtMoney(otherPayments, docu.currency), AMOUNT_X, y, { width: AMOUNT_W, align: "right" });
+        y += 14.25;
+      }
+    }
+    const label = docu.paid && !hasAdvance ? "Amount paid" : "Amount due";
+    const amount = docu.paid && !hasAdvance
       ? fmtMoney(docu.amountPaid ?? docu.total, docu.currency)
       : fmtMoney(docu.amountDue ?? docu.total, docu.currency);
     doc

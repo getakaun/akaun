@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
+	import CustomerAdvanceForm from "./CustomerAdvanceForm.svelte";
 	import PaymentForm from '$lib/components/ledger/PaymentForm.svelte';
 	import type { loadPaymentNew } from '$lib/server/loaders/records.js';
 	import type { RecordView } from '$lib/server/ledger/types.js';
@@ -19,7 +20,7 @@
 	let error = $state('');
 
 	const title = $derived(
-		{
+		data.advanceMode ? "Record a customer advance" : {
 			reimburse: 'Record a reimbursement',
 			'we-pay': 'Record a payment',
 			'we-receive': 'Record a receipt',
@@ -62,6 +63,19 @@
 	{/snippet}
 
 	{#snippet main()}
+		{#if data.advanceMode}
+			<section class="detail-card">
+				<CustomerAdvanceForm currency={data.mainCurrency} accounts={data.accounts}
+					viewQuotes={data.viewQuotes} initialQuote={data.sourceQuote}
+					initialContact={data.contacts.find((contact) => contact.id === data.contactId) ?? null}
+					onSaved={(record) => goto(data.readRecords ? resolve('/(app)/records/[id]', { id: String(record.id) })
+						: data.sourceQuote ? resolve('/(app)/quotations/[id]', { id: String(data.sourceQuote.id) })
+						: resolve('/(app)/records'), { replaceState: true })} />
+			</section>
+		{:else}
+			{#if data.direction === 'we-receive' && !data.returnTo}
+				<a class="sheet-btn" href={resolve('/(app)/records/new/payment?advance=1')}>Record a refundable advance</a>
+			{/if}
 		<PaymentForm
 			bind:this={formRef}
 			bind:dirty
@@ -75,6 +89,7 @@
 			contactId={data.contactId}
 			preselectMovementId={data.preselectMovementId}
 		/>
+		{/if}
 	{/snippet}
 </DetailPage>
 

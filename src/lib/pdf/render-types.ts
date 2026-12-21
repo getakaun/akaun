@@ -38,6 +38,7 @@ export type LayoutRenderData = {
      * `server/pdf/sales-pdf.ts` from the ledger's main-currency cents.
      */
     amountPaid?: number;
+    advanceApplied?: number;
     amountDue?: number;
     paid?: boolean;
     isOverdue?: boolean;

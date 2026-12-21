@@ -1,3 +1,5 @@
+import { hasLinkedAdvance } from "./customer-advances.js";
+import type { DepositTerms } from "$lib/sales/deposit-terms.js";
 import { and, asc, desc, eq, gte, inArray, lte, sql, getTableColumns, type SQL } from 'drizzle-orm';
 import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import * as schema from '../db/schema.js';
@@ -10,7 +12,7 @@ import { upsertSearchText, searchTextExists, joinSearchText } from '../search-te
 import { createInvoice } from './invoices.js';
 import { recordAudit, diffRecords } from '../audit.js';
 import { documentDefaults } from '../sales/defaults.js';
-import type { Minor, Refusable } from '../ledger/types.js';
+import type { LedgerDb, Minor, Refusable } from '../ledger/types.js';
 import { toMinor } from '../ledger/money.js';
 import {
 	computeTotals,
@@ -38,6 +40,7 @@ export type QuotationCreate = {
 	exchangeRate?: number; // defaults to 1
 	notes?: string | null;
 	terms?: string | null;
+	depositTerms?: DepositTerms | null;
 	lines: QuotationLineInput[]; // required, non-empty
 };
 
@@ -272,6 +275,7 @@ export function createQuotation(db: Db, userId: number, data: QuotationCreate) {
 				total: totals.total,
 				notes: data.notes ?? null,
 				terms: data.terms ?? null,
+				depositTerms: data.depositTerms ?? null,
 				createdBy: userId,
 				updatedBy: userId
 			})
@@ -338,7 +342,7 @@ export function deleteQuotation(
 	db: Db,
 	id: number,
 	userId: number
-): { ok: boolean; reason?: 'converted' | 'superseded' | 'not_found' } {
+): { ok: boolean; reason?: 'converted' | 'superseded' | 'advance_linked' | 'not_found' } {
 	return db.transaction((tx) => {
 		const existing = tx.select().from(quotations).where(eq(quotations.id, id)).get();
 		if (!existing) return { ok: false, reason: 'not_found' };
@@ -346,6 +350,7 @@ export function deleteQuotation(
 		// What the customer was sent before a revision is kept, as a converted
 		// quote is: it is the record of what was offered.
 		if (existing.status === QuotationStatus.Superseded) return { ok: false, reason: 'superseded' };
+		if (hasLinkedAdvance(tx as LedgerDb, id)) return { ok: false, reason: 'advance_linked' };
 		tx.delete(quotations).where(eq(quotations.id, id)).run();
 		// Deleting a revision puts the quote it replaced back in play, the way
 		// deleting a converted quote's draft invoice puts the quote back. It goes
@@ -519,7 +524,9 @@ export function convertQuotationToInvoice(
 			contactId: quotation.contactId ?? null,
 			reference: quotation.reference,
 			issueDate: today,
-			dueDate: invoiceDueDays === null ? null : addDaysISO(today, invoiceDueDays),
+			dueDate: quotation.depositTerms
+				? quotation.depositTerms.balanceDueDate ?? today
+				: invoiceDueDays === null ? null : addDaysISO(today, invoiceDueDays),
 			currency: quotation.currency,
 			exchangeRate: quotation.exchangeRate,
 			notes: quotation.notes,
@@ -632,6 +639,7 @@ export function reviseQuotation(
 				total: quotation.total,
 				notes: quotation.notes,
 				terms: quotation.terms,
+				depositTerms: quotation.depositTerms,
 				createdBy: userId,
 				updatedBy: userId
 			})

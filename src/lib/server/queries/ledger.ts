@@ -446,6 +446,7 @@ function deriveFor(db: LedgerDb, recordIds: number[]): DerivedState {
           DefaultAccountPurpose.Receivable,
           DefaultAccountPurpose.Payable,
           DefaultAccountPurpose.ReimbursementsPayable,
+          DefaultAccountPurpose.CustomerAdvances,
         ]),
       )
       .all()
@@ -829,7 +830,7 @@ function recordConditions(filters: RecordListFilters): SQL[] {
           SELECT ${accountDefaults.accountId} FROM ${accountDefaults}
           WHERE ${accountDefaults.purpose} IN (
             ${DefaultAccountPurpose.Receivable},
-            ${DefaultAccountPurpose.Payable}, ${DefaultAccountPurpose.ReimbursementsPayable}
+            ${DefaultAccountPurpose.Payable}, ${DefaultAccountPurpose.ReimbursementsPayable}, ${DefaultAccountPurpose.CustomerAdvances}
           )
         )
         AND abs(${ledgerMovements.amountMinor}) > coalesce((
@@ -1054,6 +1055,7 @@ function moneyKinds(db: LedgerDb, where: SQL | undefined): string[] {
         DefaultAccountPurpose.Receivable,
         DefaultAccountPurpose.Payable,
         DefaultAccountPurpose.ReimbursementsPayable,
+        DefaultAccountPurpose.CustomerAdvances,
       ]),
     )
     .all()
@@ -1603,7 +1605,7 @@ export function integrityInputs(db: LedgerDb): {
         select ${accountDefaults.accountId} from ${accountDefaults}
         where ${accountDefaults.purpose} in (
           ${DefaultAccountPurpose.Receivable},
-          ${DefaultAccountPurpose.Payable}, ${DefaultAccountPurpose.ReimbursementsPayable}
+          ${DefaultAccountPurpose.Payable}, ${DefaultAccountPurpose.ReimbursementsPayable}, ${DefaultAccountPurpose.CustomerAdvances}
         )
       ) then 1 else 0 end), 0)`,
     })

@@ -1,3 +1,5 @@
+import { customerAdvances, hasLinkedAdvance } from "../queries/customer-advances.js";
+import { mainCurrencyCode } from "../currency/form.js";
 import type { Actions } from '@sveltejs/kit';
 import { db } from '$lib/server/db/client.js';
 import { getQuotation, listQuotations } from '$lib/server/queries/quotations.js';
@@ -44,8 +46,12 @@ export function loadQuotationDetail(locals: App.Locals, id: number) {
 
 	return {
 		quotation,
+		advances: can(locals, 'records.read') ? customerAdvances(db, { quoteId: id }) : null,
+		bookCurrency: mainCurrencyCode(db),
+		advanceLinked: hasLinkedAdvance(db, id),
 		perms: {
 			change: can(locals, 'quotations.update'),
+			recordAdvance: can(locals, 'records.create'),
 			delete: can(locals, 'quotations.delete'),
 			// Converting makes an invoice from this quotation — the same pair the
 			// convert endpoint checks.
@@ -69,6 +75,8 @@ export const quotationsActions: Actions = {
 		if (!result.ok) {
 			if (result.reason === 'converted')
 				return fail(409, { error: 'Converted quotations cannot be deleted.' });
+			if (result.reason === 'advance_linked')
+				return fail(409, { error: 'This quotation is linked to a customer advance and is kept with its payment history.' });
 			if (result.reason === 'superseded')
 				return fail(409, { error: 'A quotation replaced by a revision is kept, so it cannot be deleted.' });
 			return fail(404, { error: 'Not found' });

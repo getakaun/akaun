@@ -11,6 +11,7 @@ import {
   fmt,
   fmtDate,
   fmtMoney,
+  receiptDetailRows,
 } from "../layout.js";
 
 // Column layout for the tighter table below.
@@ -34,7 +35,12 @@ export function renderCompact(
     margin: 0,
     // Held until the end so the status stamp can go on every page.
     bufferPages: true,
-    info: { Title: title },
+    info: {
+      Title: title,
+      ...(data.document.receipt && data.document.issueDate
+        ? { CreationDate: new Date(`${data.document.issueDate}T00:00:00Z`) }
+        : {}),
+    },
   });
   const fonts = registerPdfFonts(doc);
   const { document: docu, settings, docTypeLabel } = data;
@@ -44,14 +50,19 @@ export function renderCompact(
   doc.rect(0, 0, 6, doc.page.height).fill(theme.color);
 
   let y = M * 0.7;
-  const docNumber = docu.invoiceNumber ?? docu.quotationNumber ?? "";
+  const receipt = docu.receipt;
+  const docNumber =
+    receipt?.number ?? docu.invoiceNumber ?? docu.quotationNumber ?? "";
+  const leftWidth = CW * (receipt ? 0.48 : 0.6);
+  const rightWidth = receipt ? CW * 0.5 : CW;
+  const headerRightX = M + CW - rightWidth;
 
   // ── HEADER (single row) ────────────────────────────────────────────────
   // The letterhead takes the company name's place, top left.
   // About the height the 15pt name stands; the row still ends below whichever
   // of it and the title beside it is lower.
   const letterheadBottom = settings.letterheadPath
-    ? y + drawLetterhead(doc, settings.letterheadPath, M, y, CW * 0.6, 20)
+    ? y + drawLetterhead(doc, settings.letterheadPath, M, y, leftWidth, 20)
     : 0;
   if (!settings.letterheadPath) {
     doc
@@ -59,18 +70,19 @@ export function renderCompact(
       .fontSize(15)
       .fillColor(C.dark)
       .text(cleanText(settings.companyName) || "Company", M, y, {
-        width: CW * 0.6,
+        width: leftWidth,
       });
   }
+  const companyBottom = letterheadBottom || doc.y;
   doc
     .font(fonts.bold)
     .fontSize(13)
     .fillColor(theme.color)
-    .text(`${docTypeLabel} ${docNumber}`, M, y + 1, {
-      width: CW,
+    .text(`${docTypeLabel} ${docNumber}`, headerRightX, y + 1, {
+      width: rightWidth,
       align: "right",
     });
-  y = Math.max(letterheadBottom, doc.y) + 3;
+  y = Math.max(receipt ? companyBottom : letterheadBottom, doc.y) + 3;
 
   const subtitleParts = [
     settings.companyAddress && cleanText(settings.companyAddress),
@@ -84,8 +96,9 @@ export function renderCompact(
       .font(fonts.regular)
       .fontSize(8)
       .fillColor(C.muted)
-      .text(subtitleParts, M, y, { width: CW * 0.6 });
+      .text(subtitleParts, M, y, { width: leftWidth });
   }
+  const subtitleBottom = subtitleParts ? doc.y : y;
 
   const metaParts = [
     `Issued ${fmtDate(docu.issueDate)}`,
@@ -100,8 +113,8 @@ export function renderCompact(
     .font(fonts.regular)
     .fontSize(8)
     .fillColor(docu.isOverdue ? C.red : C.muted)
-    .text(metaParts, M, y, { width: CW, align: "right" });
-  y = doc.y + 10;
+    .text(metaParts, headerRightX, y, { width: rightWidth, align: "right" });
+  y = Math.max(doc.y, receipt ? subtitleBottom : 0) + 10;
 
   doc
     .moveTo(M, y)
@@ -117,7 +130,10 @@ export function renderCompact(
       .font(fonts.bold)
       .fontSize(8)
       .fillColor(C.muted)
-      .text("BILL TO", M, y, { continued: true, characterSpacing: 0.5 });
+      .text(receipt ? "RECEIVED FROM" : "BILL TO", M, y, {
+        continued: true,
+        characterSpacing: 0.5,
+      });
     doc
       .font(fonts.regular)
       .fontSize(9)
@@ -129,27 +145,42 @@ export function renderCompact(
     y = doc.y + 8;
   }
 
-  // ── LINE ITEMS (tight rows, alternating tint instead of rules) ─────────
-  doc.font(fonts.bold).fontSize(7).fillColor(C.muted);
-  doc.text("DESCRIPTION", M, y, { width: DESC_W, characterSpacing: 0.4 });
-  doc.text("QTY", QTY_X, y, {
-    width: QTY_W,
-    align: "center",
-    characterSpacing: 0.4,
-  });
-  doc.text(`PRICE (${docu.currency})`, PRICE_X, y, {
-    width: PRICE_W,
-    align: "right",
-    characterSpacing: 0.4,
-  });
-  doc.text(`TOTAL (${docu.currency})`, TOTAL_X, y, {
-    width: TOTAL_W,
-    align: "right",
-    characterSpacing: 0.4,
-  });
-  y += 12;
+  if (receipt) {
+    for (const [label, value] of receiptDetailRows(receipt)) {
+      doc
+        .font(fonts.regular)
+        .fontSize(8)
+        .fillColor(C.dark)
+        .text(`${label} · ${value}`, M, y, { width: CW });
+      y = doc.y + 4;
+    }
+    y += 6;
+  }
 
-  docu.lines.forEach((line, i) => {
+  // ── LINE ITEMS (tight rows, alternating tint instead of rules) ─────────
+  if (!receipt) {
+    doc.font(fonts.bold).fontSize(7).fillColor(C.muted);
+    doc.text("DESCRIPTION", M, y, { width: DESC_W, characterSpacing: 0.4 });
+    doc.text("QTY", QTY_X, y, {
+      width: QTY_W,
+      align: "center",
+      characterSpacing: 0.4,
+    });
+    doc.text(`PRICE (${docu.currency})`, PRICE_X, y, {
+      width: PRICE_W,
+      align: "right",
+      characterSpacing: 0.4,
+    });
+    doc.text(`TOTAL (${docu.currency})`, TOTAL_X, y, {
+      width: TOTAL_W,
+      align: "right",
+      characterSpacing: 0.4,
+    });
+    y += 12;
+  }
+
+  const lines = receipt ? [] : docu.lines;
+  lines.forEach((line, i) => {
     doc.font(fonts.regular).fontSize(9);
     const rowH = Math.max(
       16,
@@ -185,28 +216,45 @@ export function renderCompact(
   // ── TOTALS (compact block, right-aligned) ──────────────────────────────
   const totalsW = PRICE_W + TOTAL_W + 30;
   const totalsX = M + CW - totalsW;
-  doc
-    .font(fonts.regular)
-    .fontSize(8)
-    .fillColor(C.muted)
-    .text("Subtotal", totalsX, y, { width: totalsW - TOTAL_W, align: "right" });
-  doc.text(fmt(docu.subtotal, docu.currency), TOTAL_X, y, {
-    width: TOTAL_W,
-    align: "right",
-  });
-  y += 14;
+  if (!receipt) {
+    doc
+      .font(fonts.regular)
+      .fontSize(8)
+      .fillColor(C.muted)
+      .text("Subtotal", totalsX, y, {
+        width: totalsW - TOTAL_W,
+        align: "right",
+      });
+    doc.text(fmt(docu.subtotal, docu.currency), TOTAL_X, y, {
+      width: TOTAL_W,
+      align: "right",
+    });
+    y += 14;
+  }
   doc
     .font(fonts.bold)
     .fontSize(10)
     .fillColor(theme.color)
-    .text(`Total (${docu.currency})`, totalsX, y, {
-      width: totalsW - TOTAL_W,
+    .text(
+      receipt ? "Amount received" : `Total (${docu.currency})`,
+      totalsX,
+      y,
+      {
+        width: totalsW - TOTAL_W,
+        align: "right",
+      },
+    );
+  doc.text(
+    receipt
+      ? fmtMoney(docu.total, docu.currency)
+      : fmt(docu.total, docu.currency),
+    TOTAL_X,
+    y,
+    {
+      width: TOTAL_W,
       align: "right",
-    });
-  doc.text(fmt(docu.total, docu.currency), TOTAL_X, y, {
-    width: TOTAL_W,
-    align: "right",
-  });
+    },
+  );
   y = doc.y + 12;
 
   if (data.statusStamp !== "VOID" && (docu.advanceApplied ?? 0) > 0) {
@@ -246,7 +294,7 @@ export function renderCompact(
       .font(fonts.bold)
       .fontSize(7)
       .fillColor(C.muted)
-      .text("NOTES", M, y, { characterSpacing: 0.4 });
+      .text(receipt ? "PAYMENT FOR" : "NOTES", M, y, { characterSpacing: 0.4 });
     doc
       .font(fonts.regular)
       .fontSize(8)

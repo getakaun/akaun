@@ -32,9 +32,7 @@
   function edit(preset?: PaymentSchedulePreset) {
     presetId = preset?.id ?? "";
     name = preset?.name ?? "";
-    draft = depositScheduleDraft(
-      preset ? { milestones: preset.milestones, balanceDueDate: null } : null,
-    );
+    draft = depositScheduleDraft(preset?.milestones);
     message = "";
     editing = true;
   }
@@ -44,14 +42,12 @@
     const removing = formElement === removeForm;
     if (!removing) {
       const schedule = draftPaymentSchedule(draft);
-      if (!schedule.ok || !schedule.terms) {
-        message = schedule.ok
-          ? "Add at least one advance milestone."
-          : schedule.reason;
+      if (!schedule.ok) {
+        message = schedule.reason;
         cancel();
         return;
       }
-      formData.set("milestones", JSON.stringify(schedule.terms.milestones));
+      formData.set("milestones", JSON.stringify(schedule.milestones));
     }
     saving = true;
     return async ({ result, update }) => {
@@ -114,10 +110,9 @@
                   required
                 />
               </div>
-              <DepositScheduleEditor bind:draft {currency} presetMode />
+              <DepositScheduleEditor bind:draft {currency} />
               <p class="set-section-sub balance-note">
-                Any remaining balance is due on delivery. You can set specific
-                due dates on each quotation.
+                Any remaining balance is due on delivery.
               </p>
               {#if message}<p class="preset-error" role="alert">
                   {message}

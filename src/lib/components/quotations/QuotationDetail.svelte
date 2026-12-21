@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { milestoneDueLabel, scheduleAmounts } from '$lib/sales/deposit-terms.js';
+	import { paymentSchedule, scheduleAmounts } from '$lib/sales/deposit-terms.js';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -23,6 +23,7 @@
 	import AuditTrail from '$lib/components/ui/AuditTrail.svelte';
 	import SalesDocForm from '$lib/components/sales/SalesDocForm.svelte';
 	import SalesDocLines from '$lib/components/sales/SalesDocLines.svelte';
+	import PaymentScheduleTable from '$lib/components/sales/PaymentScheduleTable.svelte';
 	import { mainCurrency, mainCurrencySymbol } from '$lib/currency-state.svelte.js';
 	import { formatCurrencyAmount } from '$lib/currency.js';
 	import { formatDate, formatMoney } from '$lib/format.js';
@@ -310,26 +311,13 @@
 			/>
 		{:else}
 			<SalesDocLines kind="quotation" doc={quotation} />
-			{#if schedule}
+			{#if schedule && quotation.depositTerms}
 				<section class="detail-card">
 					<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
-					<table class="payment-schedule" aria-label="Quotation payment schedule">
-						<thead><tr><th scope="col">Payment</th><th scope="col">Due</th><th scope="col">Amount</th></tr></thead>
-						<tbody>
-							{#each schedule.milestones as milestone, index (index)}
-								<tr>
-									<th scope="row">{milestone.label}</th>
-									<td>{milestoneDueLabel(milestone.due, formatDate)}</td>
-									<td class="num">{paymentAmount(milestone.amountMinor)}</td>
-								</tr>
-							{/each}
-							<tr>
-								<th scope="row">Final balance</th>
-								<td>{schedule.balanceDueDate ? formatDate(schedule.balanceDueDate) : 'On delivery'}</td>
-								<td class="num">{paymentAmount(schedule.balanceMinor)}</td>
-							</tr>
-						</tbody>
-					</table>
+					{#if paymentSchedule(quotation.depositTerms).presetName}
+						<p class="field-hint">{paymentSchedule(quotation.depositTerms).presetName}</p>
+					{/if}
+					<PaymentScheduleTable terms={quotation.depositTerms} currency={quotation.currency} amounts={schedule} />
 				</section>
 			{/if}
 		{/if}
@@ -453,13 +441,6 @@
 />
 
 <style>
-	.payment-schedule { width: 100%; border-collapse: collapse; font-size: 13px; }
-	.payment-schedule th, .payment-schedule td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
-	.payment-schedule thead { font-size: 11.5px; color: var(--muted-foreground); }
-	.payment-schedule tbody th { font-weight: 500; overflow-wrap: anywhere; }
-	.payment-schedule tr > :last-child { text-align: right; white-space: nowrap; }
-	.payment-schedule tbody tr:last-child > * { border-bottom: 0; }
-
 	.hero-error {
 		background: var(--red-soft);
 		color: var(--red);

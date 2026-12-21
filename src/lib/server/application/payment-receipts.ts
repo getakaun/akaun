@@ -1,5 +1,6 @@
-import { eq, inArray, or } from "drizzle-orm";
+import { eq, inArray, or, sql } from "drizzle-orm";
 import { AccountSubType, AccountType, LedgerRecordKind } from "$lib/enums.js";
+import { DEFAULT_LAYOUT_KEY, isLayoutKey } from "$lib/pdf/layout-catalog.js";
 import { DEFAULT_PDF_THEME_COLOR } from "$lib/pdf/theme-presets.js";
 import { localToday } from "$lib/local-date.js";
 import {
@@ -28,6 +29,18 @@ export function getPaymentReceipt(db: LedgerDb, recordId: number) {
     .from(paymentReceipts)
     .where(eq(paymentReceipts.recordId, recordId))
     .get();
+}
+
+export function isReceiptLetterheadInUse(db: LedgerDb, path: string): boolean {
+  return (
+    db
+      .select({ id: paymentReceipts.recordId })
+      .from(paymentReceipts)
+      .where(
+        sql`json_extract(${paymentReceipts.snapshot}, '$.letterheadPath') = ${path}`,
+      )
+      .get() !== undefined
+  );
 }
 
 export function receiptFunding(record: RecordView) {
@@ -132,6 +145,16 @@ export function issuePaymentReceipt(
             .map(({ number }) => number)
         : [];
     const color = getSetting(db, SETTING_KEYS.pdfThemeColor);
+    const layoutKey = getSetting(
+      db,
+      quote
+        ? SETTING_KEYS.pdfQuotationLayoutKey
+        : SETTING_KEYS.pdfInvoiceLayoutKey,
+    );
+    const letterheadPath =
+      getSetting(db, SETTING_KEYS.pdfHeader) === "letterhead"
+        ? getSetting(db, SETTING_KEYS.companyLetterheadPath) || undefined
+        : undefined;
     const issueDate = localToday();
     const receiptNumber = nextNumber(db, "receipt", issueDate);
     db.insert(paymentReceipts)
@@ -150,6 +173,8 @@ export function issuePaymentReceipt(
             color && /^#[\da-f]{6}$/i.test(color)
               ? color
               : DEFAULT_PDF_THEME_COLOR,
+          layoutKey: isLayoutKey(layoutKey) ? layoutKey : DEFAULT_LAYOUT_KEY,
+          letterheadPath,
           customerName: customer.name,
           paymentDate: record.date,
           currency: record.currency,

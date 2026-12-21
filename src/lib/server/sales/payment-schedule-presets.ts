@@ -45,6 +45,7 @@ const fieldsSchema = z
 const storedPresets = z.array(
   fieldsSchema.safeExtend({
     id: z.uuid(),
+    revision: z.number().int().positive().default(1),
     currency: z.string().length(3).nullable(),
   }),
 );
@@ -101,7 +102,8 @@ export function changePaymentSchedulePreset(
           ? (presets[index]?.currency ?? mainCurrencyCode(tx))
           : null;
         id ||= crypto.randomUUID();
-        const preset = { id, name, milestones, currency };
+        const revision = (presets[index]?.revision ?? 0) + 1;
+        const preset = { id, name, milestones, currency, revision };
         if (index === -1) presets.push(preset);
         else presets[index] = preset;
       } else {

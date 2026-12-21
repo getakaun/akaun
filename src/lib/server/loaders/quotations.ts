@@ -53,7 +53,7 @@ export function loadQuotationDetail(locals: App.Locals, id: number) {
 
 	return {
 		quotation,
-		presets: canChange && !isQuotationSealed(quotation) ? paymentSchedulePresets(db) : [],
+		presets: canChange && !quotation.depositTerms && !isQuotationSealed(quotation) ? paymentSchedulePresets(db) : [],
 		canManagePresets: can(locals, 'settings.manage'),
 		advances: can(locals, 'records.read') ? customerAdvances(db, { quoteId: id }) : null,
 		bookCurrency: mainCurrencyCode(db),

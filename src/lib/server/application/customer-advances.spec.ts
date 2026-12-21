@@ -2,9 +2,11 @@ import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { extractText, getDocumentProxy } from "unpdf";
 import { DefaultAccountPurpose, StatementDirection } from "$lib/enums.js";
 import {
   scheduleAmounts,
+  scheduleFromPreset,
   type PaymentSchedule,
 } from "$lib/sales/deposit-terms.js";
 import { LEAF_PERMISSIONS } from "$lib/permissions/catalog.js";
@@ -15,7 +17,10 @@ import { accountDefaultId } from "../services/account-defaults.js";
 import { customerAdvances } from "../queries/customer-advances.js";
 import { getInvoice } from "../queries/invoices.js";
 import { getRecord } from "../queries/ledger.js";
-import { getQuotation } from "../queries/quotations.js";
+import {
+  createQuotation as insertQuotation,
+  getQuotation,
+} from "../queries/quotations.js";
 import {
   accountTotalsUpTo,
   balanceSheetReport,
@@ -31,7 +36,11 @@ import {
   paymentSchedulePresets,
 } from "../sales/payment-schedule-presets.js";
 import { undoSettlement } from "../services/settlements.js";
-import { getPaymentReceipt, issuePaymentReceipt } from "./payment-receipts.js";
+import {
+  getPaymentReceipt,
+  isReceiptLetterheadInUse,
+  issuePaymentReceipt,
+} from "./payment-receipts.js";
 import { createAdvanceFromLine, setMovementMatches } from "./reconciliation.js";
 import { createRecord, updateRecord } from "./records.js";
 import {
@@ -177,8 +186,7 @@ describe("quotation payment milestones", () => {
     companyRegistrationNo: "",
   };
 
-  it("copies a named preset into a quotation and preserves the quote through preset changes", () => {
-    expect(paymentSchedulePresets(db)).toEqual([]);
+  function saveProductionPreset() {
     const saved = changePaymentSchedulePreset(db, 1, {
       kind: "save",
       id: "",
@@ -186,21 +194,24 @@ describe("quotation payment milestones", () => {
       milestones: schedule.milestones,
     });
     if (!saved.ok) throw new Error(saved.error);
-    const [preset] = paymentSchedulePresets(db);
-    expect(preset).toEqual({
-      id: saved.id,
+    return paymentSchedulePresets(db).find((preset) => preset.id === saved.id)!;
+  }
+
+  it("copies a named preset into a quotation and preserves the quote through preset changes", () => {
+    expect(paymentSchedulePresets(db)).toEqual([]);
+    const preset = saveProductionPreset();
+    expect(preset).toMatchObject({
       name: "30 / 30 / 40",
       milestones: schedule.milestones,
       currency: null,
+      revision: 1,
     });
+    const selection = { id: preset.id, revision: preset.revision };
     const quote = value(
       createQuotation(ctx, {
         ...draftFields,
         contactId: customer,
-        depositTerms: {
-          milestones: preset.milestones,
-          balanceDueDate: saleDate,
-        },
+        paymentSchedulePreset: selection,
       }),
     ).quotation;
 
@@ -208,22 +219,39 @@ describe("quotation payment milestones", () => {
     expect(
       changePaymentSchedulePreset(db, 1, {
         kind: "save",
-        id: saved.id,
+        id: preset.id,
         name: "Percentage and fixed",
         milestones: [preset.milestones[0], fixed],
       }),
-    ).toMatchObject({ ok: true, id: saved.id });
-    expect(paymentSchedulePresets(db)).toMatchObject([
-      { currency: "MYR", milestones: [preset.milestones[0], fixed] },
-    ]);
+    ).toMatchObject({ ok: true, id: preset.id });
+    const [updated] = paymentSchedulePresets(db);
+    expect(updated).toMatchObject({
+      currency: "MYR",
+      milestones: [preset.milestones[0], fixed],
+      revision: 2,
+    });
     expect(
-      changePaymentSchedulePreset(db, 1, { kind: "remove", id: saved.id }).ok,
+      createQuotation(ctx, {
+        ...draftFields,
+        paymentSchedulePreset: selection,
+      }),
+    ).toMatchObject({ ok: false, code: "CONFLICT" });
+    expect(
+      updateQuotation(ctx, quote.id, {
+        paymentSchedulePreset: { id: updated.id, revision: updated.revision },
+      }),
+    ).toMatchObject({ ok: false, code: "REFUSED" });
+    expect(
+      changePaymentSchedulePreset(db, 1, { kind: "remove", id: preset.id }).ok,
     ).toBe(true);
     expect(paymentSchedulePresets(db)).toEqual([]);
-    expect(getQuotation(db, quote.id)?.depositTerms).toEqual({
-      milestones: schedule.milestones,
-      balanceDueDate: saleDate,
-    });
+    expect(getQuotation(db, quote.id)?.depositTerms).toEqual(
+      scheduleFromPreset(preset),
+    );
+    expect(
+      value(updateQuotation(ctx, quote.id, { notes: "Updated draft" }))
+        .quotation.depositTerms,
+    ).toEqual(scheduleFromPreset(preset));
   });
 
   it("validates preset names, percentages and reusable due terms", () => {
@@ -263,13 +291,22 @@ describe("quotation payment milestones", () => {
   });
 
   it("saves, prints and revises a 30/30/40 schedule without posting expected payments", () => {
+    const preset = saveProductionPreset();
     const draft = value(
       createQuotation(ctx, { ...draftFields, contactId: customer }),
     ).quotation;
-    const quote = value(
+    expect(
+      createQuotation(ctx, { ...draftFields, depositTerms: schedule }),
+    ).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    expect(
       updateQuotation(ctx, draft.id, { depositTerms: schedule }),
+    ).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    const quote = value(
+      updateQuotation(ctx, draft.id, {
+        paymentSchedulePreset: { id: preset.id, revision: preset.revision },
+      }),
     ).quotation;
-    expect(quote.depositTerms).toEqual(schedule);
+    expect(quote.depositTerms).toEqual(scheduleFromPreset(preset));
     expect(scheduleAmounts(quote.documentTotalMinor, schedule)).toMatchObject({
       ok: true,
       advanceMinor: 60_000,
@@ -288,7 +325,7 @@ describe("quotation payment milestones", () => {
       false,
     );
     const revised = value(reviseQuotation(ctx, quote.id)).quotation;
-    expect(revised.depositTerms).toEqual(schedule);
+    expect(revised.depositTerms).toEqual(scheduleFromPreset(preset));
     value(setQuotationStatus(ctx, revised.id, "accepted"));
     const converted = value(convertQuotation(ctx, revised.id)).invoice.invoice;
     expect(converted.dueDate).toBe(converted.issueDate);
@@ -296,7 +333,7 @@ describe("quotation payment milestones", () => {
     expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(0);
   });
 
-  it("supports a fixed milestone and a scheduled date, and refuses overallocations", () => {
+  it("keeps dated terms on existing quotations and refuses invalid changes to their totals or dates", () => {
     const mixed: PaymentSchedule = {
       ...schedule,
       milestones: [
@@ -310,13 +347,11 @@ describe("quotation payment milestones", () => {
       ],
       balanceDueDate: saleDate,
     };
-    const quote = value(
-      createQuotation(ctx, {
-        ...draftFields,
-        contactId: customer,
-        depositTerms: mixed,
-      }),
-    ).quotation;
+    const quote = insertQuotation(db, 1, {
+      ...draftFields,
+      contactId: customer,
+      depositTerms: mixed,
+    });
     expect(scheduleAmounts(quote.documentTotalMinor, mixed)).toMatchObject({
       ok: true,
       advanceMinor: 75_000,
@@ -326,30 +361,18 @@ describe("quotation payment milestones", () => {
       "Materials · 15 October 2026 · 150.00 MYR",
     );
 
-    const excessive = {
-      ...mixed,
-      milestones: [
-        ...mixed.milestones,
-        {
-          label: "Extra",
-          kind: "percent",
-          value: 3_000,
-          due: { kind: "event" },
-        },
-      ],
-    };
     expect(
-      updateQuotation(ctx, quote.id, { depositTerms: excessive }),
+      updateQuotation(ctx, quote.id, {
+        lines: [{ ...draftFields.lines[0], unitPrice: 300 }],
+      }),
     ).toMatchObject({
       ok: false,
       reason: expect.stringContaining("more than the quotation total"),
     });
     expect(updateQuotation(ctx, quote.id, { currency: "USD" }).ok).toBe(false);
-    expect(
-      updateQuotation(ctx, quote.id, {
-        depositTerms: { ...mixed, balanceDueDate: depositDate },
-      }).ok,
-    ).toBe(false);
+    expect(updateQuotation(ctx, quote.id, { issueDate: saleDate }).ok).toBe(
+      false,
+    );
     value(setQuotationStatus(ctx, quote.id, "accepted"));
     expect(value(convertQuotation(ctx, quote.id)).invoice.invoice.dueDate).toBe(
       saleDate,
@@ -468,27 +491,29 @@ describe("refundable same-currency advances", () => {
   });
 
   it("keeps cash, liability, receivable, revenue and the official receipt in step", async () => {
-    const quote = value(
-      createQuotation(ctx, {
-        issueDate: depositDate,
-        contactId: customer,
-        currency: "MYR",
-        depositTerms: {
-          kind: "percent",
-          value: 3_000,
-          balanceDueDate: saleDate,
-        },
-        lines: [
-          { description: "Manufacturing order", quantity: 1, unitPrice: 1000 },
-        ],
-      }),
-    ).quotation;
+    const quote = insertQuotation(db, 1, {
+      issueDate: depositDate,
+      contactId: customer,
+      currency: "MYR",
+      depositTerms: {
+        kind: "percent",
+        value: 3_000,
+        balanceDueDate: saleDate,
+      },
+      lines: [
+        { description: "Manufacturing order", quantity: 1, unitPrice: 1000 },
+      ],
+    });
     value(setQuotationStatus(ctx, quote.id, "sent"));
     value(setQuotationStatus(ctx, quote.id, "accepted"));
     expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(0);
 
     const deposit = receive(quote.id);
     expect(receive(quote.id).id).toBe(deposit.id);
+    setSetting(db, SETTING_KEYS.pdfQuotationLayoutKey, "classic");
+    setSetting(db, SETTING_KEYS.pdfInvoiceLayoutKey, "compact");
+    setSetting(db, SETTING_KEYS.pdfHeader, "letterhead");
+    setSetting(db, SETTING_KEYS.companyLetterheadPath, "company/example.png");
     const firstReceipt = value(issuePaymentReceipt(ctx, deposit.id));
     expect(
       value(issuePaymentReceipt(ctx, deposit.id, "Other")).receiptNumber,
@@ -499,7 +524,11 @@ describe("refundable same-currency advances", () => {
       companyName: "Example Manufacturing",
       method: "Bank transfer",
       quoteNumber: quote.quotationNumber,
+      layoutKey: "classic",
+      letterheadPath: "company/example.png",
     });
+    expect(isReceiptLetterheadInUse(db, "company/example.png")).toBe(true);
+    expect(isReceiptLetterheadInUse(db, "company/other.png")).toBe(false);
 
     const control = db
       .select()
@@ -594,6 +623,9 @@ describe("refundable same-currency advances", () => {
     expect(
       value(issuePaymentReceipt(ctx, closing.record.id)).receiptNumber,
     ).not.toBe(firstReceipt.receiptNumber);
+    expect(getPaymentReceipt(db, closing.record.id)?.snapshot.layoutKey).toBe(
+      "compact",
+    );
     expect(totals(date)).toMatchObject({ [bank]: 100_000, [sales]: -100_000 });
     expect(totals(date)[control] ?? 0).toBe(0);
     expect(totals(date)[receivable] ?? 0).toBe(0);
@@ -611,6 +643,8 @@ describe("refundable same-currency advances", () => {
         ),
       ).toBe(0);
     setSetting(db, SETTING_KEYS.companyName, "Renamed Company");
+    setSetting(db, SETTING_KEYS.pdfQuotationLayoutKey, "compact");
+    setSetting(db, SETTING_KEYS.companyLetterheadPath, "company/other.png");
     expect(getPaymentReceipt(db, deposit.id)).toEqual(frozen);
     const pdf = await renderPaymentReceipt(
       frozen.receiptNumber,
@@ -619,6 +653,16 @@ describe("refundable same-currency advances", () => {
       false,
     );
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    const { text } = await extractText(
+      await getDocumentProxy(new Uint8Array(pdf)),
+      { mergePages: true },
+    );
+    expect(text).toContain("Payment receipt");
+    expect(text).toContain("Amount received");
+    expect(text).toContain("300.00 MYR");
+    expect(text).toContain("Page 1 of 1");
+    expect(text).toContain("Example Manufacturing");
+    expect(text).not.toMatch(/Bill to|Amount due|Subtotal|Renamed Company/);
     expect(issuePaymentReceipt(ctx, applied.id).ok).toBe(false);
     expect(updateRecord(ctx, deposit.id, { description: "Overwrite" }).ok).toBe(
       false,

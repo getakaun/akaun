@@ -18,15 +18,32 @@ export type PaymentSchedule = {
   milestones: AdvanceMilestone[];
   /** Null means the final balance is due on delivery. */
   balanceDueDate: string | null;
+  /** The name as it appeared when the preset was copied onto the quotation. */
+  presetName?: string;
 };
 
 export type PaymentSchedulePreset = {
   id: string;
   name: string;
-  milestones: AdvanceMilestone[];
+  revision: number;
+  milestones: PresetMilestone[];
   /** The currency of fixed amounts. A percentage-only preset has no currency. */
   currency: string | null;
 };
+
+export type PresetMilestone = Omit<AdvanceMilestone, "due"> & {
+  due: { kind: "acceptance" | "event" };
+};
+
+export function scheduleFromPreset(
+  preset: PaymentSchedulePreset,
+): PaymentSchedule {
+  return {
+    milestones: preset.milestones,
+    balanceDueDate: null,
+    presetName: preset.name,
+  };
+}
 
 /** Keep reading the single-deposit shape written by earlier versions. */
 export type DepositTerms =

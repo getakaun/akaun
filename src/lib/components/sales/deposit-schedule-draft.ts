@@ -1,30 +1,21 @@
 import { parseMinor } from "$lib/money-input.js";
-import {
-  paymentSchedule,
-  type AdvanceMilestone,
-  type DepositTerms,
-  type PaymentSchedule,
-} from "$lib/sales/deposit-terms.js";
+import type { PresetMilestone } from "$lib/sales/deposit-terms.js";
 
 export type MilestoneDraft = {
   id: number;
   label: string;
-  kind: AdvanceMilestone["kind"];
+  kind: PresetMilestone["kind"];
   amount: string;
-  due: AdvanceMilestone["due"]["kind"];
-  date: string;
+  due: PresetMilestone["due"]["kind"];
 };
 
 export type DepositScheduleDraft = {
   milestones: MilestoneDraft[];
-  balanceDueDate: string;
 };
 
 export function depositScheduleDraft(
-  terms?: DepositTerms | null,
+  milestones: PresetMilestone[] = [],
 ): DepositScheduleDraft {
-  if (!terms) return { milestones: [], balanceDueDate: "" };
-  const { milestones, balanceDueDate } = paymentSchedule(terms);
   return {
     milestones: milestones.map(({ label, kind, value, due }, index) => ({
       id: index + 1,
@@ -32,18 +23,17 @@ export function depositScheduleDraft(
       kind,
       amount: (value / 100).toFixed(2),
       due: due.kind,
-      date: due.kind === "date" ? due.date : "",
     })),
-    balanceDueDate: balanceDueDate ?? "",
   };
 }
 
 export function draftPaymentSchedule(
   draft: DepositScheduleDraft,
-): { ok: true; terms: PaymentSchedule | null } | { ok: false; reason: string } {
-  if (!draft.milestones.length) return { ok: true, terms: null };
+): { ok: true; milestones: PresetMilestone[] } | { ok: false; reason: string } {
+  if (!draft.milestones.length)
+    return { ok: false, reason: "Add at least one advance milestone." };
 
-  const milestones: AdvanceMilestone[] = [];
+  const milestones: PresetMilestone[] = [];
   for (const [index, row] of draft.milestones.entries()) {
     const label = row.label.trim();
     if (!label)
@@ -55,14 +45,11 @@ export function draftPaymentSchedule(
       label,
       kind: row.kind,
       value: amount.minor,
-      due:
-        row.due === "date"
-          ? { kind: "date", date: row.date }
-          : { kind: row.due },
+      due: { kind: row.due },
     });
   }
   return {
     ok: true,
-    terms: { milestones, balanceDueDate: draft.balanceDueDate || null },
+    milestones,
   };
 }

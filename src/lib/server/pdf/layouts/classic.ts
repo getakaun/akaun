@@ -9,6 +9,7 @@ import {
   fmt,
   fmtDate,
   fmtMoney,
+  receiptDetailRows,
 } from "../layout.js";
 
 // Page geometry — US Letter, matching the reference invoice this layout is
@@ -53,12 +54,19 @@ export function renderClassic(
     size: [PAGE_W, 792],
     margins: { top: M, bottom: 70, left: M, right: M },
     bufferPages: true,
-    info: { Title: title },
+    info: {
+      Title: title,
+      ...(data.document.receipt && data.document.issueDate
+        ? { CreationDate: new Date(`${data.document.issueDate}T00:00:00Z`) }
+        : {}),
+    },
   });
   const fonts = registerPdfFonts(doc);
   const { document: docu, settings, docTypeLabel } = data;
   const isInvoice = docTypeLabel === "INVOICE";
-  const docNumber = docu.invoiceNumber ?? docu.quotationNumber ?? "";
+  const receipt = docu.receipt;
+  const docNumber =
+    receipt?.number ?? docu.invoiceNumber ?? docu.quotationNumber ?? "";
   // A cancelled invoice asks for nothing, so it never says what is "due".
   const isVoid = data.statusStamp === "VOID";
 
@@ -110,7 +118,14 @@ export function renderClassic(
 
   // ── META ROWS (label/value, one line each) ──────────────────────────────
   const metaRows: [string, string][] = [
-    [isInvoice ? "Invoice number" : "Quotation number", docNumber],
+    [
+      receipt
+        ? "Receipt number"
+        : isInvoice
+          ? "Invoice number"
+          : "Quotation number",
+      docNumber,
+    ],
     ["Date of issue", fmtDate(docu.issueDate)],
   ];
   if (isInvoice && docu.dueDate) {
@@ -129,6 +144,7 @@ export function renderClassic(
     metaRows.push(["Valid until", fmtDate(docu.expiryDate)]);
   }
   if (docu.reference) metaRows.push(["Reference", cleanText(docu.reference)]);
+  if (receipt) metaRows.push(...receiptDetailRows(receipt));
 
   // 73.5pt fits "Invoice number" (measured from the reference invoice) — but
   // "Quotation number" and other labels can run longer, so widen the column
@@ -202,7 +218,9 @@ export function renderClassic(
       .font(fonts.bold)
       .fontSize(9)
       .fillColor(C.dark)
-      .text("Bill to", rightX, rightY, { width: rightColW });
+      .text(receipt ? "Received from" : "Bill to", rightX, rightY, {
+        width: rightColW,
+      });
     rightY = doc.y + 2;
     doc
       .font(fonts.regular)
@@ -271,10 +289,12 @@ export function renderClassic(
       .stroke();
     y += 8;
   }
-  ensureSpace(40);
-  tableHeader();
+  if (!receipt) {
+    ensureSpace(40);
+    tableHeader();
+  }
 
-  for (const line of docu.lines) {
+  for (const line of receipt ? [] : docu.lines) {
     doc.font(fonts.regular).fontSize(9.5);
     const description = cleanText(line.description);
     // Split exceptionally long descriptions so even a single item can span pages.
@@ -367,26 +387,30 @@ export function renderClassic(
   const totalsX = M + CW / 2;
   const totalsLabelW = AMOUNT_X - totalsX;
 
-  doc
-    .font(fonts.regular)
-    .fontSize(9)
-    .fillColor(C.dark)
-    .text("Subtotal", totalsX, y, { width: totalsLabelW });
-  doc
-    .font(fonts.regular)
-    .fontSize(9)
-    .fillColor(C.dark)
-    .text(fmt(docu.subtotal, docu.currency), AMOUNT_X, y, {
-      width: AMOUNT_W,
-      align: "right",
-    });
-  y += 14.25;
+  if (!receipt) {
+    doc
+      .font(fonts.regular)
+      .fontSize(9)
+      .fillColor(C.dark)
+      .text("Subtotal", totalsX, y, { width: totalsLabelW });
+    doc
+      .font(fonts.regular)
+      .fontSize(9)
+      .fillColor(C.dark)
+      .text(fmt(docu.subtotal, docu.currency), AMOUNT_X, y, {
+        width: AMOUNT_W,
+        align: "right",
+      });
+    y += 14.25;
+  }
 
   doc
     .font(fonts.bold)
     .fontSize(9)
     .fillColor(C.dark)
-    .text("Total", totalsX, y, { width: totalsLabelW });
+    .text(receipt ? "Amount received" : "Total", totalsX, y, {
+      width: totalsLabelW,
+    });
   doc
     .font(fonts.bold)
     .fontSize(9)
@@ -439,7 +463,7 @@ export function renderClassic(
       .font(fonts.bold)
       .fontSize(8)
       .fillColor(C.dark)
-      .text("NOTES", M, y, { characterSpacing: 0.5 });
+      .text(receipt ? "PAYMENT FOR" : "NOTES", M, y, { characterSpacing: 0.5 });
     y = doc.y + 3;
     doc
       .font(fonts.regular)

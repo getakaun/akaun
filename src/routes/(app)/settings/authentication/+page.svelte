@@ -361,9 +361,10 @@
 
                 <h3 class="set-subsection-label">Group mapping</h3>
                 <p class="auth-hint">
-                  Akaun updates mapped groups at sign-in. If you remove a
-                  mapping, Akaun removes its group from affected users at their
-                  next sign-in. Manually assigned groups stay in place.
+                  Akaun applies these mappings at sign-in to accounts created
+                  through JIT. Manually linked accounts use the groups assigned
+                  under Users &amp; Groups. When you remove a mapping, Akaun
+                  removes the group it granted at the next sign-in.
                 </p>
                 <div class="auth-mappings">
                   {#each values.groupMappings as mapping, index (mapping)}

@@ -272,6 +272,9 @@
                 {data.sso.linked ? `This account is linked to ${data.sso.displayName}.` : `Link your account to ${data.sso.displayName} to use it for sign-in.`}
               </p>
             </div>
+            {#if data.sso.linked && !data.managed}
+              <p class="text-sm text-muted-foreground">This account’s permissions come from its groups and grants in Akaun.</p>
+            {/if}
             {#if data.sso.result === 'linked'}
               <p role="status" class="text-sm">Your account was linked.</p>
             {:else if data.sso.result === 'unlinked'}

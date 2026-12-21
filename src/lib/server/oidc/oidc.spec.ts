@@ -433,6 +433,71 @@ describe("OpenFarm OIDC behavior", () => {
     }
   });
 
+  it("applies Authentik entitlements to JIT accounts and retains Akaun permissions for manually linked accounts", () => {
+    const { db, close, administrator, local, settings, env } = fixture();
+    try {
+      saveAuthentication(
+        db,
+        {
+          ...settings,
+          groupsClaim: "entitlements",
+          additionalScopes: "entitlements",
+          groupMappings: [
+            { externalGroup: "admin", groupId: 1 },
+            { externalGroup: "reviewer", groupId: 2 },
+          ],
+        },
+        readAuthentication(db).revision,
+        "",
+        1,
+        administrator,
+        env,
+      );
+      const current = readAuthentication(db);
+      linkIdentity(db, current, local, "linked");
+      db.insert(schema.userGroups).values({ userId: 2, groupId: 1 }).run();
+      db.insert(schema.groupGrants)
+        .values({ groupId: 2, permission: "records.read" })
+        .run();
+      const ssoUser = (subject: string, entitlements: string[]) => {
+        const session = db.transaction((tx) =>
+          signIn(
+            tx,
+            current,
+            subject,
+            null,
+            { ...claims, entitlements },
+            Date.now(),
+          ),
+        );
+        return getSessionUser(db, session)!.id;
+      };
+
+      const linked = ssoUser("linked", ["reviewer"]);
+      expect(linked).toBe(2);
+      expect(resolveAccess(db, linked).role.isSuperuser).toBe(true);
+      db.delete(schema.userGroups)
+        .where(eq(schema.userGroups.userId, linked))
+        .run();
+      db.insert(schema.userGroups).values({ userId: linked, groupId: 2 }).run();
+      expect(ssoUser("linked", ["admin"])).toBe(linked);
+      const reviewer = resolveAccess(db, linked);
+      expect(reviewer.permissions.has("records.read")).toBe(true);
+      expect(reviewer.permissions.has("users.manage")).toBe(false);
+
+      const managed = ssoUser("jit", ["admin"]);
+      expect(resolveAccess(db, managed).permissions.has("users.manage")).toBe(
+        true,
+      );
+      expect(ssoUser("jit", ["reviewer"])).toBe(managed);
+      const managedReviewer = resolveAccess(db, managed);
+      expect(managedReviewer.permissions.has("records.read")).toBe(true);
+      expect(managedReviewer.permissions.has("users.manage")).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
   it("unlinks a manual identity after password verification and revokes only the affected SSO sessions", async () => {
     const { db, close, local } = fixture();
     const password = "fixture-local-password";

@@ -186,6 +186,9 @@ const matchBankLinesInput = z.object({
           quotation_id: z.number().int().positive().optional(),
           reference: z.string().trim().max(200).optional(),
           confirm_new: z.boolean().optional(),
+          confirm_quote_overage: z.boolean().optional().describe(
+            "Set true only after the user confirms an advance that takes total advances above the quotation total.",
+          ),
         }).optional().describe("For a refundable advance: kind payment, one incoming line, and a contact. Match an existing payment first if there is one."),
         category: refInput
           .optional()
@@ -377,8 +380,19 @@ function runFromLines(
       quoteId: plan.advance.quotation_id,
       reference: plan.advance.reference ?? "",
       confirmNew: plan.advance.confirm_new ?? false,
+      confirmQuoteOverage: plan.advance.confirm_quote_overage,
     });
-    if (!created.ok) return created;
+    if (!created.ok) {
+      if (created.issues?.some((issue) => issue.path[0] === "confirmQuoteOverage")) {
+        const confirmation: ItemFailure = {
+          ...created,
+          path: `${plan.path}.customer_advance.confirm_quote_overage`,
+          fix: "Ask the user to confirm the overage. Then retry with confirm_quote_overage: true.",
+        };
+        return confirmation;
+      }
+      return created;
+    }
     const record = created.value;
     return ok({
       record: {
@@ -391,6 +405,7 @@ function runFromLines(
         v: recordVersion(ctx.db, record.id),
       },
       currency: mainCurrency(ctx.db),
+      ...(record.advanceWarning ? { warning: record.advanceWarning } : {}),
       lines: [{ line: lineRef(line.id), v: statementLineVersion(ctx.db, line.id) }],
     });
   }

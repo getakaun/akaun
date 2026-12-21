@@ -11,6 +11,9 @@ import {
 } from "$lib/enums.js";
 import * as schema from "../../../db/schema.js";
 import { createRecord } from "../../../application/records.js";
+import { setQuotationStatus } from "../../../application/sales.js";
+import { createQuotation } from "../../../queries/quotations.js";
+import { mainCurrencyCode } from "../../../currency/form.js";
 import { localsFor } from "../../../permissions/test-locals.js";
 import { accountDefaultId } from "../../../services/account-defaults.js";
 import { contactBalances } from "../../../queries/settlements.js";
@@ -425,17 +428,41 @@ describe("create_from_lines payments (review finding 2)", () => {
         })
         .returning()
         .get()!;
+      const owner = {
+        db: book.db,
+        locals: localsFor([], { superuser: true, userId: book.ownerId }),
+      };
+      const quote = createQuotation(book.db, book.ownerId, {
+        contactId: customer.id,
+        currency: mainCurrencyCode(book.db),
+        issueDate: line.date,
+        depositTerms: { kind: "percent", value: 3_000, balanceDueDate: null },
+        lines: [{ description: "Order", quantity: 1, unitPrice: 300 }],
+      });
+      expect(setQuotationStatus(owner, quote.id, "accepted").ok).toBe(true);
       const args = {
         create_from_lines: [
           {
             kind: "payment",
             lines: [`L${line.id}`],
             contact: customer.id,
-            customer_advance: { request_id: "deposit-fixture" },
+            customer_advance: {
+              request_id: "deposit-fixture",
+              quotation_id: quote.id,
+              confirm_quote_overage: false,
+            },
           },
         ],
       };
       const before = records(book);
+      const refused = await call("akaun_match_bank_lines", args);
+      expect(refused.isError).toBe(true);
+      expect(refused.body.error.items[0].error).toMatchObject({
+        code: "CONFLICT",
+        path: "create_from_lines[0].customer_advance.confirm_quote_overage",
+      });
+      expect(records(book)).toBe(before);
+      args.create_from_lines[0].customer_advance.confirm_quote_overage = true;
       expect(
         (await call("akaun_match_bank_lines", { ...args, dry_run: true }))
           .isError,
@@ -443,6 +470,7 @@ describe("create_from_lines payments (review finding 2)", () => {
       expect(records(book)).toBe(before);
       const saved = await call("akaun_match_bank_lines", args);
       expect(saved.isError).toBe(false);
+      expect(saved.body.items[0].warning).toContain("scheduled advance");
       const entry = getRecord(book.db, saved.body.items[0].record.id)!;
       const account = accountDefaultId(
         book.db,

@@ -1,12 +1,16 @@
 <script lang="ts">
   import { invalidateAll } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { toast } from "svelte-sonner";
   import { Input } from "$lib/components/ui/input/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import DatePicker from "$lib/components/ui/date-picker/DatePicker.svelte";
   import AccountSelect from "$lib/components/ledger/AccountSelect.svelte";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import PaymentActionDialog from "./PaymentActionDialog.svelte";
+  import QuoteAdvanceWarning, {
+    type QuoteAdvanceControls,
+  } from "./QuoteAdvanceWarning.svelte";
   import { isAdvanceFundingAccount } from "./advance-funding-account.js";
   import { formatMinor } from "$lib/format.js";
   import type { AccountView } from "$lib/server/ledger/types.js";
@@ -58,6 +62,7 @@
   let selectedQuote = $state<number | null>(null);
   let busy = $state(false);
   let error = $state("");
+  let quoteAdvance = $state<QuoteAdvanceControls | null>(null);
   let requestId = "";
 
   function show() {
@@ -86,7 +91,13 @@
       kind === "reverse"
         ? { kind, recordId, reason }
         : kind === "link"
-          ? { kind, recordId, reason, quoteId: selectedQuote }
+          ? {
+              kind,
+              recordId,
+              reason,
+              quoteId: selectedQuote,
+              confirmQuoteOverage: quoteAdvance?.hasConfirmation() || undefined,
+            }
           : {
               kind,
               requestId,
@@ -105,9 +116,22 @@
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
+        if (
+          response.status === 409 &&
+          body?.issues?.some(
+            (issue: { path: string[] }) =>
+              issue.path[0] === "confirmQuoteOverage",
+          )
+        )
+          quoteAdvance?.showConfirmation();
         error =
           body?.reason ?? body?.error ?? "The transaction could not be saved.";
         return;
+      }
+      if (kind === "link") {
+        const body = await response.json();
+        if (body.advanceWarning && !quoteAdvance?.showsScheduleWarning())
+          toast.warning(body.advanceWarning);
       }
       open = false;
       await invalidateAll();
@@ -127,7 +151,8 @@
   {busy}
   {error}
   danger={kind === "reverse"}
-  disabled={kind === "refund" && !bankAccountId}
+  disabled={(kind === "refund" && !bankAccountId) ||
+    Boolean(quoteAdvance?.needsConfirmation())}
   onStart={show}
   onSubmit={submit}
 >
@@ -160,6 +185,12 @@
           </Select.Content>
         </Select.Root>
       </div>
+      <QuoteAdvanceWarning
+        bind:this={quoteAdvance}
+        quoteId={open && selectedQuote !== quoteId ? selectedQuote : null}
+        amountMinor={maxMinor}
+        disabled={busy}
+      />
     {/if}
     <div class="field">
       <label class="field-label" for="{id}-reason">Reason</label>

@@ -608,7 +608,7 @@
 									maxMinor={advance.balance.unappliedMinor} accounts={data.accounts} />
 							{/if}
 							{#if canLink && advance.linkableQuotes}
-								<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={advance.quoteId} quotes={advance.linkableQuotes} />
+								<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={advance.quoteId} quotes={advance.linkableQuotes} maxMinor={advance.balance?.unappliedMinor ?? 0} />
 							{/if}
 							{#if canReverse}<CustomerAdvanceAction kind="reverse" recordId={record.id} />{/if}
 						</div>

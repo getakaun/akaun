@@ -1,17 +1,21 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { resolve } from "$app/paths";
+  import { toast } from "svelte-sonner";
   import ContactSelect from "$lib/components/ui/ContactSelect.svelte";
   import DatePicker from "$lib/components/ui/date-picker/DatePicker.svelte";
   import AccountSelect from "$lib/components/ledger/AccountSelect.svelte";
   import * as Select from "$lib/components/ui/select/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Checkbox } from "$lib/components/ui/checkbox/index.js";
+  import QuoteAdvanceWarning, {
+    type QuoteAdvanceControls,
+  } from "./QuoteAdvanceWarning.svelte";
   import { isAdvanceFundingAccount } from "./advance-funding-account.js";
   import { QuotationStatus } from "$lib/enums.js";
   import { formatDate } from "$lib/format.js";
   import { localToday } from "$lib/local-date.js";
-  import { parseMinor } from "$lib/money-input.js";
+  import { parseMinor, toMinor } from "$lib/money-input.js";
   import { formatCurrencyAmount } from "$lib/currency.js";
   import type { AccountView, RecordView } from "$lib/server/ledger/types.js";
 
@@ -77,6 +81,12 @@
   let confirmNew = $state(false);
   let requestId = "";
   let baseline = $state("");
+  let quoteAdvance = $state<QuoteAdvanceControls | null>(null);
+  const amountMinor = $derived.by(() => {
+    if (bankLine) return toMinor(bankLine.amount, 1);
+    const parsed = parseMinor(amount);
+    return parsed.ok ? parsed.minor : 0;
+  });
 
   function fingerprint() {
     return JSON.stringify([
@@ -109,6 +119,7 @@
     method = "";
     retryAsSeparate = false;
     confirmNew = false;
+    quoteAdvance?.clearConfirmation();
     failure = "";
     requestId = "";
     baseline = fingerprint();
@@ -154,6 +165,8 @@
     if (!contactId) return "Choose a customer.";
     if (retryAsSeparate && !confirmNew)
       return "Confirm this is a separate payment.";
+    if (quoteAdvance?.needsConfirmation())
+      return "Confirm the advance above the quotation total.";
     if (bankLine) return null;
     const parsed = parseMinor(amount);
     if (!bankId) return "Choose a receipt account.";
@@ -170,7 +183,6 @@
       failure = blocked;
       return;
     }
-    const parsed = parseMinor(amount);
     const target = bankLine
       ? resolve("/api/reconciliation/lines/[lineId]/advance", {
           lineId: String(bankLine.id),
@@ -183,6 +195,7 @@
       requestId,
       reference,
       confirmNew,
+      confirmQuoteOverage: quoteAdvance?.hasConfirmation() || undefined,
     };
     const payload = bankLine
       ? common
@@ -191,7 +204,7 @@
           kind: "receipt",
           bankAccountId: bankId,
           date,
-          amountMinor: parsed.ok ? parsed.minor : 0,
+          amountMinor,
           method,
         };
     saving = true;
@@ -206,9 +219,20 @@
       if (!response.ok) {
         failure =
           result.reason ?? result.error ?? "The advance could not be saved.";
-        retryAsSeparate = response.status === 409 && result.code === "CONFLICT";
+        const overQuotation =
+          response.status === 409 &&
+          result.issues?.some(
+            (issue: { path: string[] }) =>
+              issue.path[0] === "confirmQuoteOverage",
+          );
+        if (overQuotation) quoteAdvance?.showConfirmation();
+        else
+          retryAsSeparate =
+            response.status === 409 && result.code === "CONFLICT";
         return;
       }
+      if (result.advanceWarning && !quoteAdvance?.showsScheduleWarning())
+        toast.warning(result.advanceWarning);
       baseline = fingerprint();
       dirty = false;
       await onSaved(result);
@@ -345,6 +369,12 @@
       disabled={saving}
     />
   </div>
+  <QuoteAdvanceWarning
+    bind:this={quoteAdvance}
+    {quoteId}
+    {amountMinor}
+    disabled={saving}
+  />
   {#if bankLine && failure}<p class="form-error" role="alert">{failure}</p>{/if}
   {#if retryAsSeparate}
     <label class="duplicate-confirm">

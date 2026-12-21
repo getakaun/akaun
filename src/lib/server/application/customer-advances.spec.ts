@@ -53,7 +53,10 @@ import {
   updateQuotation,
   voidInvoice,
 } from "./sales.js";
-import { runAdvanceAction } from "./customer-advances.js";
+import {
+  readQuoteAdvanceTotals,
+  runAdvanceAction,
+} from "./customer-advances.js";
 import type { AppContext } from "./context.js";
 
 function value<T>(
@@ -426,6 +429,105 @@ describe("quotation payment milestones", () => {
 });
 
 describe("refundable same-currency advances", () => {
+  it("warns above the schedule and confirms above the total using live net receipts", () => {
+    const quote = insertQuotation(db, 1, {
+      issueDate: depositDate,
+      contactId: customer,
+      currency: "MYR",
+      depositTerms: { kind: "percent", value: 3_000, balanceDueDate: null },
+      lines: [{ description: "Order", quantity: 1, unitPrice: 1000 }],
+    });
+    value(setQuotationStatus(ctx, quote.id, "accepted"));
+    const deposit = receive(quote.id);
+    const input = {
+      kind: "receipt",
+      contactId: customer,
+      bankAccountId: bank,
+      quoteId: quote.id,
+      date: depositDate,
+      amountMinor: 31_000,
+      reference: "",
+    } as const;
+    const extra = value(
+      runAdvanceAction(ctx, { ...input, requestId: "extra" }),
+    );
+    expect(extra).toMatchObject({
+      amount: 310,
+      advanceWarning: expect.stringContaining("scheduled advance"),
+    });
+    value(
+      runAdvanceAction(ctx, {
+        kind: "refund",
+        advanceRecordId: deposit.id,
+        bankAccountId: bank,
+        amountMinor: 1_000,
+        date: depositDate,
+        requestId: "return-10",
+      }),
+    );
+    expect(value(readQuoteAdvanceTotals(ctx, quote.id))).toMatchObject({
+      receivedMinor: 60_000,
+      scheduledMinor: 30_000,
+      totalMinor: 100_000,
+    });
+    value(
+      runAdvanceAction(ctx, {
+        ...input,
+        requestId: "exact-total",
+        amountMinor: 40_000,
+      }),
+    );
+
+    const over = { ...input, requestId: "above-total", amountMinor: 5_000 };
+    expect(runAdvanceAction(ctx, over)).toMatchObject({
+      ok: false,
+      code: "CONFLICT",
+      issues: [{ path: ["confirmQuoteOverage"] }],
+    });
+    expect(value(readQuoteAdvanceTotals(ctx, quote.id)).receivedMinor).toBe(
+      100_000,
+    );
+    const received = value(
+      runAdvanceAction(ctx, { ...over, confirmQuoteOverage: true }),
+    );
+    expect(received.amount).toBe(50);
+    expect(value(runAdvanceAction(ctx, over)).id).toBe(received.id);
+    expect(value(readQuoteAdvanceTotals(ctx, quote.id)).receivedMinor).toBe(
+      105_000,
+    );
+  });
+
+  it("requires confirmation when linking an existing advance above an unscheduled quotation total", () => {
+    const deposit = receive();
+    const quote = insertQuotation(db, 1, {
+      issueDate: depositDate,
+      contactId: customer,
+      currency: "MYR",
+      lines: [{ description: "Order", quantity: 1, unitPrice: 250 }],
+    });
+    value(setQuotationStatus(ctx, quote.id, "accepted"));
+    const link = {
+      kind: "link",
+      recordId: deposit.id,
+      quoteId: quote.id,
+      reason: "Customer confirmed which order.",
+    } as const;
+    expect(runAdvanceAction(ctx, link)).toMatchObject({
+      ok: false,
+      code: "CONFLICT",
+      issues: [{ path: ["confirmQuoteOverage"] }],
+    });
+    expect(value(readQuoteAdvanceTotals(ctx, quote.id)).receivedMinor).toBe(0);
+    expect(
+      value(runAdvanceAction(ctx, { ...link, confirmQuoteOverage: true })).id,
+    ).toBe(deposit.id);
+    expect(value(readQuoteAdvanceTotals(ctx, quote.id))).toMatchObject({
+      receivedMinor: 30_000,
+      scheduledMinor: null,
+    });
+    expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(1);
+  });
+
   it("accepts advances for separate quotations while still checking for possible duplicates", () => {
     function acceptedQuote() {
       const { quotation } = value(

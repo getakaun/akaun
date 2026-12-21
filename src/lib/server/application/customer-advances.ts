@@ -2,6 +2,13 @@ import { listMovementCandidates } from "../queries/reconciliation.js";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
+  advanceQuotationConfirmation,
+  advanceScheduleWarning,
+  projectQuotationAdvance,
+  type QuotationAdvanceTotals,
+} from "$lib/sales/advance-limits.js";
+import { scheduleAmounts } from "$lib/sales/deposit-terms.js";
+import {
   AccountSubType,
   AccountType,
   InvoiceStatus,
@@ -11,6 +18,7 @@ import {
 import { customerAdvanceEntries, contacts } from "../db/schema.js";
 import { mainCurrencyCode } from "../currency/form.js";
 import { fromMinor, toMinor } from "../ledger/money.js";
+import type { RecordView } from "../ledger/types.js";
 import { getAccount } from "../queries/accounts.js";
 import {
   advanceEntry,
@@ -53,6 +61,7 @@ export const receiveAdvanceSchema = z.object({
   reference: z.string().trim().max(200).default(""),
   method: z.string().trim().max(80).optional(),
   confirmNew: z.boolean().optional(),
+  confirmQuoteOverage: z.boolean().optional(),
 });
 export const advanceActionSchema = z.discriminatedUnion("kind", [
   receiveAdvanceSchema,
@@ -78,6 +87,7 @@ export const advanceActionSchema = z.discriminatedUnion("kind", [
     recordId: positiveId,
     quoteId: positiveId.nullable(),
     reason: z.string().trim().min(10).max(2000),
+    confirmQuoteOverage: z.boolean().optional(),
   }),
 ]);
 export type AdvanceReceiptInput = z.output<typeof receiveAdvanceSchema>;
@@ -141,6 +151,63 @@ function validateQuote(
     refuse(
       "Choose an accepted quotation in the book currency for this customer.",
     );
+  return quote;
+}
+
+type Quotation = NonNullable<ReturnType<typeof getQuotation>>;
+
+function quoteAdvanceTotals(
+  ctx: AppContext,
+  quote: Quotation,
+): QuotationAdvanceTotals {
+  const totalMinor = quote.documentTotalMinor;
+  const schedule = quote.depositTerms && scheduleAmounts(totalMinor, quote.depositTerms);
+  return {
+    currency: quote.currency,
+    totalMinor,
+    scheduledMinor: schedule && schedule.ok ? schedule.advanceMinor : null,
+    receivedMinor: customerAdvances(ctx.db, { quoteId: quote.id }).reduce(
+      (total, advance) => total + advance.receivedMinor - advance.refundedMinor,
+      0,
+    ),
+  };
+}
+
+export function readQuoteAdvanceTotals(
+  ctx: AppContext,
+  quoteId: number,
+): AppResult<QuotationAdvanceTotals> {
+  const denied = requirePermissions(ctx, ["quotations.read", "records.read"]);
+  if (denied) return denied;
+  const quote = getQuotation(ctx.db, quoteId);
+  if (!quote) return fail("NOT_FOUND", "That quotation no longer exists.");
+  return ok(quoteAdvanceTotals(ctx, quote));
+}
+
+type AdvanceWriteRecord = RecordView & { advanceWarning?: string };
+
+function checkQuoteAdvance(
+  ctx: AppContext,
+  quote: Quotation,
+  amountMinor: number,
+  confirmed?: boolean,
+) {
+  const projection = projectQuotationAdvance(
+    quoteAdvanceTotals(ctx, quote),
+    amountMinor,
+  );
+  if (projection.overQuotation && !confirmed)
+    throw new Rollback({
+      ...fail("CONFLICT", advanceQuotationConfirmation),
+      issues: [
+        {
+          code: "custom",
+          path: ["confirmQuoteOverage"],
+          message: advanceQuotationConfirmation,
+        },
+      ],
+    });
+  return projection;
 }
 
 function checkBank(ctx: AppContext, bankAccountId: number) {
@@ -161,10 +228,12 @@ export function postAdvanceInTransaction(
   ctx: AppContext,
   input: AdvancePosting,
   emits: DeferredEmits,
-) {
+): AdvanceWriteRecord {
   const { db } = ctx;
   const request = JSON.stringify(
-    input.kind === "receipt" ? { ...input, confirmNew: undefined } : input,
+    input.kind === "receipt"
+      ? { ...input, confirmNew: undefined, confirmQuoteOverage: undefined }
+      : input,
   );
   const earlier = db
     .select()
@@ -190,6 +259,7 @@ export function postAdvanceInTransaction(
   let otherAccountId: number;
   let invoiceMovementId: number | null = null;
   let description: string;
+  let projection: ReturnType<typeof projectQuotationAdvance> | undefined;
 
   if (kind === "receipt") {
     checkBank(ctx, input.bankAccountId);
@@ -203,7 +273,8 @@ export function postAdvanceInTransaction(
     )
       refuse("Choose an existing customer.");
     quoteId = input.quoteId ?? null;
-    if (quoteId !== null) validateQuote(ctx, quoteId, contactId, currency);
+    const quote =
+      quoteId === null ? null : validateQuote(ctx, quoteId, contactId, currency);
     if (
       !input.confirmNew &&
       listMovementCandidates(db, [input.bankAccountId], date, date).some(
@@ -224,6 +295,13 @@ export function postAdvanceInTransaction(
           "CONFLICT",
           "A payment for this customer already has the same date, account and amount. Review it, or confirm this is a separate payment.",
         ),
+      );
+    if (quote)
+      projection = checkQuoteAdvance(
+        ctx,
+        quote,
+        amountMinor,
+        input.confirmQuoteOverage,
       );
     const control = ensureCustomerAdvancesAccount(db, userId, emits);
     if (!control.ok) refuse(control.reason);
@@ -364,13 +442,22 @@ export function postAdvanceInTransaction(
       {
         field: "customerAdvance",
         before: null,
-        after: { kind, quoteId, sourceMovementId, invoiceMovementId },
+        after: {
+          kind,
+          quoteId,
+          sourceMovementId,
+          invoiceMovementId,
+          ...(projection?.overQuotation ? { confirmedQuoteOverage: true } : {}),
+        },
       },
     ],
     deferredEmits: emits,
   });
   notifyQuote(ctx, quoteId, emits);
-  return getRecord(db, record.id)!;
+  const saved = getRecord(db, record.id)!;
+  return projection?.overSchedule
+    ? { ...saved, advanceWarning: advanceScheduleWarning }
+    : saved;
 }
 
 export function runAdvanceAction(ctx: AppContext, input: AdvanceAction) {
@@ -381,7 +468,7 @@ export function runAdvanceAction(ctx: AppContext, input: AdvanceAction) {
       "quotations.read",
     ]);
     if (denied) return denied;
-    return advanceTransaction(ctx, (emits) => {
+    return advanceTransaction<AdvanceWriteRecord>(ctx, (emits) => {
       const { db } = ctx;
       const entry = advanceEntry(db, input.recordId);
       const balance = customerAdvances(db, { recordId: input.recordId })[0];
@@ -397,8 +484,15 @@ export function runAdvanceAction(ctx: AppContext, input: AdvanceAction) {
         );
       if (input.quoteId === entry.quoteId)
         return getRecord(db, entry.recordId)!;
-      if (input.quoteId !== null)
-        validateQuote(ctx, input.quoteId, balance.contactId, balance.currency);
+      const projection =
+        input.quoteId === null
+          ? null
+          : checkQuoteAdvance(
+              ctx,
+              validateQuote(ctx, input.quoteId, balance.contactId, balance.currency),
+              balance.receivedMinor - balance.refundedMinor,
+              input.confirmQuoteOverage,
+            );
       db.update(customerAdvanceEntries)
         .set({ quoteId: input.quoteId })
         .where(eq(customerAdvanceEntries.recordId, entry.recordId))
@@ -415,12 +509,18 @@ export function runAdvanceAction(ctx: AppContext, input: AdvanceAction) {
             after: input.quoteId,
           },
           { field: "reason", before: null, after: input.reason },
+          ...(projection?.overQuotation
+            ? [{ field: "confirmedQuoteOverage", before: null, after: true }]
+            : []),
         ],
         deferredEmits: emits,
       });
       notifyQuote(ctx, entry.quoteId, emits);
       notifyQuote(ctx, input.quoteId, emits);
-      return getRecord(db, entry.recordId)!;
+      const record = getRecord(db, entry.recordId)!;
+      return projection?.overSchedule
+        ? { ...record, advanceWarning: advanceScheduleWarning }
+        : record;
     });
   }
   if (input.kind === "reverse") {

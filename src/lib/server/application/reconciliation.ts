@@ -311,6 +311,7 @@ export const advanceFromLineSchema = receiveAdvanceSchema.pick({
   contactId: true,
   quoteId: true,
   reference: true,
+  confirmQuoteOverage: true,
 }).extend({ requestId: z.string().min(1).max(110), confirmNew: z.boolean().default(false) });
 
 /** Use an untouched deposit line so one actual transfer keeps one payment identity. */
@@ -359,13 +360,15 @@ export function createAdvanceFromLine(
       bankAccountId: accountId,
       method: "Bank transfer",
       confirmNew: true,
+      confirmQuoteOverage: input.confirmQuoteOverage,
     });
     if (!parsed.success) throw new Rollback(invalid(parsed.error));
     const record = postAdvanceInTransaction(ctx, parsed.data, emits);
     const movement = record.movements.find((item) => item.accountId === accountId)!;
     matchLinesToNewMovement(ctx.db, actor(ctx), { ...movement, recordId: record.id },
       [{ lineId, amountMinor }], emits);
-    return getRecord(ctx.db, record.id)!;
+    const matched = getRecord(ctx.db, record.id)!;
+    return record.advanceWarning ? { ...matched, advanceWarning: record.advanceWarning } : matched;
   }));
 }
 

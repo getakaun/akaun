@@ -11,6 +11,7 @@ import {
   groupDelegations,
   groupGrants,
   groups,
+  oidcAccessGroups,
   userGrants,
   userGroups,
   users,
@@ -18,6 +19,7 @@ import {
 import type { LedgerDb } from "../ledger/types.js";
 import { fail, ok, type AppResult } from "../application/result.js";
 import { diffRecords, recordAudit, type FieldChange } from "../audit.js";
+import { effectiveGroupMemberships } from "../permissions.js";
 
 /**
  * Reading and saving what a group or a user is granted, for Users & Groups.
@@ -151,31 +153,41 @@ export function saveUserGrants(
 ): AppResult<LeafPermission[]> {
   const grants = validLeaves(permissions, "Grants");
   if (!grants.ok) return grants;
-  db.transaction((tx) => {
-    const before = userAuditSnapshot(tx, userId);
-    tx.delete(userGrants).where(eq(userGrants.userId, userId)).run();
-    if (grants.value.length)
-      tx.insert(userGrants)
-        .values(grants.value.map((permission) => ({ userId, permission })))
-        .run();
-    auditUser(tx, actorId, userId, before, userAuditSnapshot(tx, userId));
-  });
+  const saved = db.transaction(
+    (tx) => {
+      if (
+        tx
+          .select({ source: users.oidcAccessIssuer })
+          .from(users)
+          .where(eq(users.id, userId))
+          .get()?.source
+      )
+        return false;
+      const before = userAuditSnapshot(tx, userId);
+      tx.delete(userGrants).where(eq(userGrants.userId, userId)).run();
+      if (grants.value.length)
+        tx.insert(userGrants)
+          .values(grants.value.map((permission) => ({ userId, permission })))
+          .run();
+      auditUser(tx, actorId, userId, before, userAuditSnapshot(tx, userId));
+      return true;
+    },
+    { behavior: "immediate" },
+  );
+  if (!saved)
+    return fail(
+      "FORBIDDEN",
+      "This account’s permissions are managed through OIDC.",
+    );
   return ok(grants.value);
 }
 
 export type MembershipView = { id: number; name: string; isSuperuser: boolean };
 
 export function memberships(db: LedgerDb, userId: number): MembershipView[] {
-  return db
-    .select({
-      id: groups.id,
-      name: groups.name,
-      isSuperuser: groups.isSuperuser,
-    })
-    .from(userGroups)
-    .innerJoin(groups, eq(userGroups.groupId, groups.id))
-    .where(eq(userGroups.userId, userId))
-    .all();
+  return effectiveGroupMemberships(db, userId).map(
+    ({ id, name, isSuperuser }) => ({ id, name, isSuperuser }),
+  );
 }
 
 /**
@@ -186,7 +198,8 @@ export function memberships(db: LedgerDb, userId: number): MembershipView[] {
 export type SuperuserChange =
   | { demoteGroupId: number }
   | { userId: number; groupIds: number[] }
-  | { deleteUserId: number };
+  | { deleteUserId: number }
+  | { disableUserId: number };
 
 /**
  * The one group Users & Groups never changes or deletes: the superuser group
@@ -206,7 +219,11 @@ export const LAST_SUPERUSER_MESSAGE =
  * `users.manage` — locking everyone out with no way back short of editing the
  * database.
  */
-export function keepsASuperuser(db: LedgerDb, change: SuperuserChange): boolean {
+export function keepsASuperuser(
+  db: LedgerDb,
+  change?: SuperuserChange,
+  candidates?: number[],
+): boolean {
   const superGroups = new Set(
     db
       .select({ id: groups.id })
@@ -215,28 +232,52 @@ export function keepsASuperuser(db: LedgerDb, change: SuperuserChange): boolean 
       .all()
       .map((g) => g.id),
   );
-  if ("demoteGroupId" in change) superGroups.delete(change.demoteGroupId);
-  let rows = db
-    .select({ userId: userGroups.userId, groupId: userGroups.groupId })
-    .from(userGroups)
-    .all();
-  if ("deleteUserId" in change)
-    rows = rows.filter((r) => r.userId !== change.deleteUserId);
-  if ("userId" in change)
+  if (change && "demoteGroupId" in change)
+    superGroups.delete(change.demoteGroupId);
+  let rows = effectiveGroupMemberships(db).map(({ userId, id }) => ({
+    userId,
+    groupId: id,
+  }));
+  if (change && "userId" in change)
     rows = [
       ...rows.filter((r) => r.userId !== change.userId),
       ...change.groupIds.map((groupId) => ({ userId: change.userId, groupId })),
     ];
-  return rows.some((r) => superGroups.has(r.groupId));
+  const enabled = new Set(
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.disabled, false))
+      .all()
+      .map(({ id }) => id),
+  );
+  if (change && "deleteUserId" in change) enabled.delete(change.deleteUserId);
+  if (change && "disableUserId" in change) enabled.delete(change.disableUserId);
+  return rows.some(
+    (r) =>
+      superGroups.has(r.groupId) &&
+      enabled.has(r.userId) &&
+      (!candidates || candidates.includes(r.userId)),
+  );
+}
+
+export function groupAssignedUsers(db: LedgerDb, groupId: number) {
+  return db
+    .select({ userId: userGroups.userId })
+    .from(userGroups)
+    .where(eq(userGroups.groupId, groupId))
+    .union(
+      db
+        .select({ userId: oidcAccessGroups.userId })
+        .from(oidcAccessGroups)
+        .where(eq(oidcAccessGroups.groupId, groupId)),
+    )
+    .all();
 }
 
 /** A group as Users & Groups shows it. */
 export function groupView(db: LedgerDb, groupRow: typeof groups.$inferSelect) {
-  const memberCount = db
-    .select({ userId: userGroups.userId })
-    .from(userGroups)
-    .where(eq(userGroups.groupId, groupRow.id))
-    .all().length;
+  const memberCount = groupAssignedUsers(db, groupRow.id).length;
   return {
     id: groupRow.id,
     name: groupRow.name,

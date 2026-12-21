@@ -8,7 +8,7 @@ import { applyMigrationRange } from "./auto-upgrade.js";
 import { migrateBook } from "./migrate-book.js";
 import type { LedgerDb } from "../ledger/types.js";
 import { seedGroups } from "../admin/seed-groups.js";
-import { grantGroup, issueTestToken } from "../permissions/test-locals.js";
+import { grantGroup, seedStoredTestToken } from "../permissions/test-locals.js";
 import {
   isPermission,
   leafMeta,
@@ -109,16 +109,12 @@ function existingBook() {
   applyMigrationRange(raw, 0, BEFORE_0052);
   raw.exec("PRAGMA foreign_keys = ON");
   const db = bookOver(raw);
-  db.insert(schema.users)
-    .values(
-      [1, 2, 3, 4].map((id) => ({
-        id,
-        username: `user${id}`,
-        email: `u${id}@test`,
-        passwordHash: "unused",
-      })),
-    )
-    .run();
+  for (const id of [1, 2, 3, 4]) {
+    raw.run(
+      "INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)",
+      [id, `user${id}`, `u${id}@test`, "unused"],
+    );
+  }
   const admins = grantGroup(db, {
     name: "Administrators",
     userIds: [1],
@@ -172,7 +168,12 @@ function existingBook() {
   db.insert(schema.userGrants)
     .values({ userId: 3, permission: "contacts.merge" })
     .run();
-  issueTestToken(db, 2, ["contacts.read", "contacts.merge"], "merge token");
+  seedStoredTestToken(
+    db,
+    2,
+    ["contacts.read", "contacts.merge"],
+    "merge token",
+  );
   db.insert(schema.oauthClients)
     .values({
       id: "client-1",
@@ -225,7 +226,7 @@ describe("migration 0052: contacts.merge leaves stored ceilings", () => {
       { group_id: groups.keepers, permission: "contacts.merge" },
     ]);
 
-    migrateBook(raw);
+    applyMigrationRange(raw, INDEX_0052, INDEX_0052);
 
     const after = digests(raw);
     for (const table of Object.keys(before)) {

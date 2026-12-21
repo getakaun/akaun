@@ -18,7 +18,11 @@ import {
   OAuthFailure,
   type AkaunOAuth,
 } from "../oauth/service.js";
-import { grantGroup, issueTestToken } from "./test-locals.js";
+import {
+  grantGroup,
+  issueTestToken,
+  seedStoredTestToken,
+} from "./test-locals.js";
 
 /**
  * `contacts.merge` is sensitive, and migration 0052 took it out of every
@@ -51,16 +55,12 @@ function bookAt0051() {
   applyMigrationRange(raw, 0, BEFORE_0052);
   raw.exec("PRAGMA foreign_keys = ON");
   const db = drizzle(raw, { schema }) as LedgerDb;
-  db.insert(schema.users)
-    .values(
-      [ADMIN, MEMBER].map((id) => ({
-        id,
-        username: `user${id}`,
-        email: `u${id}@test`,
-        passwordHash: "unused",
-      })),
-    )
-    .run();
+  for (const id of [ADMIN, MEMBER]) {
+    raw.run(
+      "INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)",
+      [id, `user${id}`, `u${id}@test`, "unused"],
+    );
+  }
   grantGroup(db, {
     name: "Administrators",
     userIds: [ADMIN],
@@ -82,9 +82,11 @@ const session = (db: LedgerDb, userId: number) =>
 
 describe("contacts.merge for tokens after migration 0052", () => {
   it("drops from a member's existing token, but not from their session", () => {
-    const { raw, db } = bookAt0051();
-    const token = issueTestToken(db, MEMBER, CONTACTS, "cleanup");
-    expect(viaToken(db, token).has("contacts.merge")).toBe(true);
+    const { raw, db, keepers } = bookAt0051();
+    const token = seedStoredTestToken(db, MEMBER, CONTACTS, "cleanup");
+    expect(readGroupAccess(db, keepers).delegations).toContain(
+      "contacts.merge",
+    );
 
     migrateBook(raw);
 
@@ -126,7 +128,7 @@ describe("contacts.merge for tokens after migration 0052", () => {
 
   it("leaves a superuser's tokens alone: a superuser has no ceiling", () => {
     const { raw, db } = bookAt0051();
-    const token = issueTestToken(db, ADMIN, ["contacts.merge"], "admin");
+    const token = seedStoredTestToken(db, ADMIN, ["contacts.merge"], "admin");
     migrateBook(raw);
     expect(viaToken(db, token).has("contacts.merge")).toBe(true);
     expect(resolveAccess(db, ADMIN).role.delegable.has("contacts.merge")).toBe(
@@ -136,7 +138,7 @@ describe("contacts.merge for tokens after migration 0052", () => {
 
   it("comes back when an administrator adds it to the group's ceiling", () => {
     const { raw, db, keepers } = bookAt0051();
-    const old = issueTestToken(db, MEMBER, CONTACTS, "old");
+    const old = seedStoredTestToken(db, MEMBER, CONTACTS, "old");
     migrateBook(raw);
     const access = readGroupAccess(db, keepers);
     expect(access.delegations).not.toContain("contacts.merge");
@@ -288,14 +290,48 @@ describe("the consent screen once the ceiling lacks contacts.merge", () => {
   });
 
   it("stops an app connected before the migration from merging, without an error", async () => {
-    const { raw, db } = bookAt0051();
-    const { begin, accessToken, appPermissions } = flow(db);
-    const id = begin("contacts:read contacts:merge");
-    const token = await accessToken(id, ["contacts:read", "contacts:merge"]);
-    expect((await appPermissions(token)).has("contacts.merge")).toBe(true);
+    const { raw, db, keepers } = bookAt0051();
+    const token = `akno_${opaque()}`;
+    const scopes = "contacts:read contacts:merge";
+    const now = Date.now();
+    const expiresAt = now + 60_000;
+    db.insert(schema.oauthClients)
+      .values({
+        id: "old-client",
+        name: "Existing MCP client",
+        redirectUris: JSON.stringify([redirectUri]),
+        createdAt: now,
+      })
+      .run();
+    db.insert(schema.oauthGrants)
+      .values({
+        id: "old-grant",
+        userId: MEMBER,
+        clientId: "old-client",
+        issuer: config.issuer,
+        resource: config.resource,
+        scopes,
+        createdAt: now,
+        expiresAt,
+      })
+      .run();
+    db.insert(schema.oauthTokens)
+      .values({
+        accessHash: digest(token),
+        refreshHash: digest(opaque()),
+        grantId: "old-grant",
+        scopes,
+        accessExpiresAt: expiresAt,
+        refreshExpiresAt: expiresAt,
+      })
+      .run();
+    expect(readGroupAccess(db, keepers).delegations).toContain(
+      "contacts.merge",
+    );
 
     migrateBook(raw);
 
+    const { appPermissions } = flow(db);
     const after = await appPermissions(token);
     expect(after.has("contacts.merge")).toBe(false);
     expect(after.has("contacts.read")).toBe(true);

@@ -11,6 +11,8 @@ import {
 	readUserGrants,
 	userAuditSnapshot
 } from '$lib/server/admin/access.js';
+import { findIdentity } from '$lib/server/oidc/accounts.js';
+import { allowsPassword, readAuthentication } from '$lib/server/oidc/settings.js';
 import { listTokens } from '$lib/server/tokens/manage.js';
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -18,7 +20,8 @@ export const GET: RequestHandler = async ({ locals }) => {
 
 	const allUsers = db.select().from(users).all();
 
-	const result = allUsers.map((u) => {
+  const settings = readAuthentication(db);
+  const result = allUsers.map((u) => {
 		const groupsOf = memberships(db, u.id);
 		return {
 			id: u.id,
@@ -28,8 +31,13 @@ export const GET: RequestHandler = async ({ locals }) => {
 			tokenCount: listTokens(db, u.id).length,
 			groups: groupsOf.map((m) => ({ id: m.id, name: m.name })),
 			isSuperuser: groupsOf.some((m) => m.isSuperuser),
-			extraGrants: readUserGrants(db, u.id),
-			createdAt: u.createdAt
+			extraGrants: u.oidcAccessIssuer ? [] : readUserGrants(db, u.id),
+      oidcLinked: !!findIdentity(db, settings.stored.authority, u.id),
+      oidcPermissionManagement: !!u.oidcAccessIssuer,
+      disabled: u.disabled,
+      managed: !!u.oidcManagedBy,
+      passwordAllowed: !u.oidcManagedBy && allowsPassword(settings, u.id),
+      createdAt: u.createdAt
 		};
 	});
 

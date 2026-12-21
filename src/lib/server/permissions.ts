@@ -1,10 +1,12 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import * as schema from "./db/schema.js";
 import {
   groupDelegations,
   groupGrants,
   groups,
+  oidcAccessGroups,
+  users,
   userGrants,
   userGroups,
 } from "./db/schema.js";
@@ -65,23 +67,55 @@ function grantable(leaves: Set<LeafPermission>): Set<LeafPermission> {
   return leaves;
 }
 
-export function loadRoleAccess(db: Db, userId: number): RoleAccess {
-  const memberships = db
-    .select({ groupId: userGroups.groupId, isSuperuser: groups.isSuperuser })
+export function effectiveGroupMemberships(db: Db, userId?: number) {
+  const manual = db
+    .select({
+      userId: userGroups.userId,
+      id: groups.id,
+      name: groups.name,
+      isSuperuser: groups.isSuperuser,
+    })
     .from(userGroups)
+    .innerJoin(users, eq(users.id, userGroups.userId))
     .innerJoin(groups, eq(groups.id, userGroups.groupId))
-    .where(eq(userGroups.userId, userId))
-    .all();
+    .where(
+      and(
+        isNull(users.oidcAccessIssuer),
+        userId === undefined ? undefined : eq(users.id, userId),
+      ),
+    );
+  const synced = db
+    .select({
+      userId: oidcAccessGroups.userId,
+      id: groups.id,
+      name: groups.name,
+      isSuperuser: groups.isSuperuser,
+    })
+    .from(oidcAccessGroups)
+    .innerJoin(users, eq(users.id, oidcAccessGroups.userId))
+    .innerJoin(groups, eq(groups.id, oidcAccessGroups.groupId))
+    .where(
+      and(
+        isNotNull(users.oidcAccessIssuer),
+        userId === undefined ? undefined : eq(users.id, userId),
+      ),
+    );
+  return manual.unionAll(synced).all();
+}
+
+export function loadRoleAccess(db: Db, userId: number): RoleAccess {
+  const memberships = effectiveGroupMemberships(db, userId);
   if (memberships.some((m) => m.isSuperuser)) return SUPERUSER_ACCESS;
   const extra = db
     .select({ permission: userGrants.permission })
     .from(userGrants)
-    .where(eq(userGrants.userId, userId))
+    .innerJoin(users, eq(users.id, userGrants.userId))
+    .where(and(eq(users.id, userId), isNull(users.oidcAccessIssuer)))
     .all()
     .map((row) => row.permission);
   if (memberships.length === 0 && extra.length === 0) return NO_ACCESS;
 
-  const groupIds = memberships.map((m) => m.groupId);
+  const groupIds = memberships.map((m) => m.id);
   const grantRows = groupIds.length
     ? db
         .select()

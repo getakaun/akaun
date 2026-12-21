@@ -42,6 +42,11 @@
 		isSuperuser: boolean;
 		extraGrants: LeafPermission[];
 		createdAt: string;
+		disabled: boolean;
+		managed: boolean;
+		oidcLinked: boolean;
+		oidcPermissionManagement: boolean;
+		passwordAllowed: boolean;
 	};
 	type GroupRow = {
 		id: number;
@@ -74,6 +79,8 @@
 
 	// Users tab
 	let editingUser = $state<Partial<UserRow> & { password?: string; groupIds?: number[] } | null>(null);
+  const savedOidcPermissions = $derived(userList.find((user) => user.id === editingUser?.id)?.oidcPermissionManagement ?? false);
+  const oidcControlsAccess = $derived(savedOidcPermissions || !!editingUser?.oidcPermissionManagement);
 	let editingUserExtraGrants = $state<LeafPermission[]>([]);
 	let userSheetOpen = $state(false);
 	let userTokens = $state<UserTokens | null>(null);
@@ -177,6 +184,7 @@
 		savingUser = true;
 		try {
 			const isNew = !editingUser.id;
+      const saveLocalPermissions = !oidcControlsAccess;
 			if (isNew) {
 				const res = await fetch('/api/users', {
 					method: 'POST',
@@ -204,30 +212,42 @@
 				toast.success('User created');
 			} else {
 				const patch: Record<string, unknown> = {};
-				if (editingUser.name !== undefined) patch.name = editingUser.name;
-				if (editingUser.email) patch.email = editingUser.email;
-				if (editingUser.username) patch.username = editingUser.username;
-				if (editingUser.password) patch.password = editingUser.password;
-
-				if (Object.keys(patch).length > 0) {
-					await fetch(`/api/users/${editingUser.id}`, {
+        if (!editingUser.managed) {
+          if (editingUser.name !== undefined) patch.name = editingUser.name;
+          if (editingUser.email) patch.email = editingUser.email;
+          if (editingUser.username) patch.username = editingUser.username;
+          if (editingUser.password) patch.password = editingUser.password;
+        }
+        const original = userList.find((user) => user.id === editingUser?.id);
+        if (editingUser.disabled !== original?.disabled) patch.disabled = editingUser.disabled;
+        if (editingUser.oidcPermissionManagement !== original?.oidcPermissionManagement)
+          patch.oidcPermissionManagement = editingUser.oidcPermissionManagement;
+        if (Object.keys(patch).length > 0) {
+          const response = await fetch(`/api/users/${editingUser.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(patch)
+          });
+          if (!response.ok) {
+            const error = await response.json().catch(() => null);
+            toast.error(error?.error ?? 'Could not save the user');
+            return;
+          }
+        }
+        if (saveLocalPermissions) {
+					const groupsRes = await fetch(`/api/users/${editingUser.id}/groups`, {
 						method: 'PATCH',
 						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify(patch)
+						body: JSON.stringify({ groupIds: editingUser.groupIds })
 					});
-				}
-				const groupsRes = await fetch(`/api/users/${editingUser.id}/groups`, {
-					method: 'PATCH',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ groupIds: editingUser.groupIds })
-				});
-				if (!groupsRes.ok) {
-					// The last superuser cannot leave: the sheet stays open to fix it.
-					const err = await groupsRes.json().catch(() => null);
-					toast.error(err?.error ?? 'Could not save the groups');
-					return;
-				}
-				await saveUserGrants(editingUser.id!);
+					if (!groupsRes.ok) {
+						// The last superuser cannot leave: the sheet stays open to fix it.
+						const err = await groupsRes.json().catch(() => null);
+						toast.error(err?.error ?? 'Could not save the groups');
+						return;
+					}
+					await saveUserGrants(editingUser.id!);
+        }
 				toast.success('User saved');
 			}
 			closeUserSheet();
@@ -542,7 +562,8 @@
 									class="form-input"
 									type="text"
 									placeholder="e.g. Mei Ling Tan"
-									value={editingUser.name ?? ''}
+									readonly={editingUser.managed}
+                  value={editingUser.name ?? ''}
 									oninput={(e) => (editingUser = { ...editingUser!, name: (e.target as HTMLInputElement).value })}
 								/>
 							</div>
@@ -552,7 +573,8 @@
 									class="form-input"
 									type="email"
 									placeholder="name@example.com"
-									value={editingUser.email ?? ''}
+									readonly={editingUser.managed}
+                  value={editingUser.email ?? ''}
 									oninput={(e) => (editingUser = { ...editingUser!, email: (e.target as HTMLInputElement).value })}
 								/>
 							</div>
@@ -562,10 +584,16 @@
 									class="form-input"
 									type="text"
 									placeholder="username"
-									value={editingUser.username ?? ''}
+									readonly={editingUser.managed}
+                  value={editingUser.username ?? ''}
 									oninput={(e) => (editingUser = { ...editingUser!, username: (e.target as HTMLInputElement).value })}
 								/>
 							</div>
+              {#if editingUser.managed}
+                <p class="field-hint">The sign-in provider manages this account’s name, email, and username.</p>
+              {/if}
+              {#if !editingUser.id || editingUser.passwordAllowed}
+
 							<div class="field">
 								<div class="field-label">{editingUser.id ? 'Reset password' : 'Temporary password'}</div>
 								<input
@@ -581,6 +609,41 @@
 									<p class="field-hint">The user can change this after first sign-in.</p>
 								{/if}
 							</div>
+
+              {/if}
+              {#if editingUser.id}
+                <label class="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!editingUser.disabled}
+                    onchange={(event) => (editingUser = { ...editingUser!, disabled: !event.currentTarget.checked })} />
+                  Account enabled
+                </label>
+                {#if editingUser.disabled}
+                  <p class="field-hint">Saving a disabled account revokes its sessions, access tokens, and connected apps.</p>
+                {/if}
+              {/if}
+
+              {#if !editingUser.managed && (editingUser.oidcLinked || savedOidcPermissions)}
+                <label class="flex items-center gap-2 text-sm">
+                  <input type="checkbox" bind:checked={editingUser.oidcPermissionManagement} disabled={savingUser} />
+                  Manage permissions through OIDC
+                </label>
+                <p class="field-hint">
+                  {#if savedOidcPermissions && !editingUser.oidcPermissionManagement}
+                    Saving restores the account’s saved Akaun group assignments and extra permissions.
+                  {:else}
+                    Mapped provider groups apply across Akaun after the next SSO sign-in. Local assignments are saved for switching back.
+                  {/if}
+                </p>
+              {/if}
+
+              {#if oidcControlsAccess}
+                <div class="detail-section-label">Group membership</div>
+                {#if savedOidcPermissions && (editingUser.groupIds ?? []).length > 0}
+                  <p class="field-hint">{editingUser.groups?.map((group) => group.name).join(', ')}</p>
+                {:else}
+                  <p class="field-hint">Group access will be set on the next successful SSO sign-in.</p>
+                {/if}
+              {:else}
 
 							<div class="detail-section-label">Group membership</div>
 							{#if (editingUser.groupIds ?? []).length === 0}
@@ -624,6 +687,8 @@
 									inherited={editingInherited}
 								/>
 							{/if}
+
+              {/if}
 
 							{#if editingUser.id}
 								<div class="detail-section-label">Personal access tokens</div>

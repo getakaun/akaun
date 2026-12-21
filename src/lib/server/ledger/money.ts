@@ -9,26 +9,7 @@ import type { Minor } from "./types.js";
  * exactly" is a property of one function rather than a hope.
  */
 
-/**
- * Binary floating point cannot hold most decimal amounts exactly: `1.005 * 100`
- * is 100.49999999999999, which `Math.round` would take *down* to 100. Rounding
- * the value to twelve significant digits first discards that representation
- * error while keeping every digit a money amount can actually carry, so the tie
- * lands where a person reading "1.005" expects it to.
- */
-const SIGNIFICANT_DIGITS = 12;
-
-/**
- * The record's entered figure at its own stored rate, in whole cents of the
- * main currency. Halves round away from zero, the way a person totals a column
- * by hand (FR-005).
- */
-export function toMinor(amount: number, exchangeRate: number): Minor {
-  const scaled = amount * exchangeRate * 100;
-  if (!Number.isFinite(scaled)) return 0;
-  const clean = Number(scaled.toPrecision(SIGNIFICANT_DIGITS));
-  return Math.sign(clean) * Math.round(Math.abs(clean));
-}
+export { toMinor } from "$lib/money-input.js";
 
 /** Cents back to a decimal. For display only — never sum these. */
 export function fromMinor(minor: Minor): number {

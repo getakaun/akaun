@@ -3,6 +3,10 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DefaultAccountPurpose, StatementDirection } from "$lib/enums.js";
+import {
+  scheduleAmounts,
+  type PaymentSchedule,
+} from "$lib/sales/deposit-terms.js";
 import { LEAF_PERMISSIONS } from "$lib/permissions/catalog.js";
 import * as schema from "../db/schema.js";
 import { localsFor } from "../permissions/test-locals.js";
@@ -30,7 +34,9 @@ import {
   createInvoice,
   createQuotation,
   issueInvoice,
+  reviseQuotation,
   setQuotationStatus,
+  updateQuotation,
   voidInvoice,
 } from "./sales.js";
 import { runAdvanceAction } from "./customer-advances.js";
@@ -134,6 +140,177 @@ function matchLine() {
     .returning()
     .get()!.id;
 }
+
+describe("quotation payment milestones", () => {
+  const schedule: PaymentSchedule = {
+    milestones: [
+      {
+        label: "Refundable deposit",
+        kind: "percent",
+        value: 3_000,
+        due: { kind: "acceptance" },
+      },
+      {
+        label: "Proof approval",
+        kind: "percent",
+        value: 3_000,
+        due: { kind: "event" },
+      },
+    ],
+    balanceDueDate: null,
+  };
+  const draftFields = {
+    issueDate: depositDate,
+    currency: "MYR",
+    lines: [
+      { description: "Manufacturing order", quantity: 1, unitPrice: 1000 },
+    ],
+  };
+  const branding = {
+    companyName: "",
+    companyAddress: "",
+    companyRegistrationNo: "",
+  };
+
+  it("saves, prints and revises a 30/30/40 schedule without posting expected payments", () => {
+    const draft = value(
+      createQuotation(ctx, { ...draftFields, contactId: customer }),
+    ).quotation;
+    const quote = value(
+      updateQuotation(ctx, draft.id, { depositTerms: schedule }),
+    ).quotation;
+    expect(quote.depositTerms).toEqual(schedule);
+    expect(scheduleAmounts(quote.documentTotalMinor, schedule)).toMatchObject({
+      ok: true,
+      advanceMinor: 60_000,
+      balanceMinor: 40_000,
+      milestones: [{ amountMinor: 30_000 }, { amountMinor: 30_000 }],
+    });
+    const printed = salesPdfData("quotation", quote, branding).document.terms;
+    expect(printed).toContain(
+      "Refundable deposit · On acceptance · 300.00 MYR",
+    );
+    expect(printed).toContain("Proof approval · At milestone · 300.00 MYR");
+    expect(printed).toContain("Final balance · On delivery · 400.00 MYR");
+
+    value(setQuotationStatus(ctx, quote.id, "sent"));
+    expect(updateQuotation(ctx, quote.id, { depositTerms: null }).ok).toBe(
+      false,
+    );
+    const revised = value(reviseQuotation(ctx, quote.id)).quotation;
+    expect(revised.depositTerms).toEqual(schedule);
+    value(setQuotationStatus(ctx, revised.id, "accepted"));
+    const converted = value(convertQuotation(ctx, revised.id)).invoice.invoice;
+    expect(converted.dueDate).toBe(converted.issueDate);
+    expect(converted.total).toBe(1000);
+    expect(db.select().from(schema.ledgerRecords).all()).toHaveLength(0);
+  });
+
+  it("supports a fixed milestone and a scheduled date, and refuses overallocations", () => {
+    const mixed: PaymentSchedule = {
+      ...schedule,
+      milestones: [
+        ...schedule.milestones,
+        {
+          label: "Materials",
+          kind: "fixed",
+          value: 15_000,
+          due: { kind: "date", date: "2026-10-15" },
+        },
+      ],
+      balanceDueDate: saleDate,
+    };
+    const quote = value(
+      createQuotation(ctx, {
+        ...draftFields,
+        contactId: customer,
+        depositTerms: mixed,
+      }),
+    ).quotation;
+    expect(scheduleAmounts(quote.documentTotalMinor, mixed)).toMatchObject({
+      ok: true,
+      advanceMinor: 75_000,
+      balanceMinor: 25_000,
+    });
+    expect(salesPdfData("quotation", quote, branding).document.terms).toContain(
+      "Materials · 15 October 2026 · 150.00 MYR",
+    );
+
+    const excessive = {
+      ...mixed,
+      milestones: [
+        ...mixed.milestones,
+        {
+          label: "Extra",
+          kind: "percent",
+          value: 3_000,
+          due: { kind: "event" },
+        },
+      ],
+    };
+    expect(
+      updateQuotation(ctx, quote.id, { depositTerms: excessive }),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("more than the quotation total"),
+    });
+    expect(updateQuotation(ctx, quote.id, { currency: "USD" }).ok).toBe(false);
+    expect(
+      updateQuotation(ctx, quote.id, {
+        depositTerms: { ...mixed, balanceDueDate: depositDate },
+      }).ok,
+    ).toBe(false);
+    value(setQuotationStatus(ctx, quote.id, "accepted"));
+    expect(value(convertQuotation(ctx, quote.id)).invoice.invoice.dueDate).toBe(
+      saleDate,
+    );
+  });
+
+  it("keeps legacy deposit amounts and handles cents across multiple percentage rows", () => {
+    expect(
+      scheduleAmounts(100_000, {
+        kind: "percent",
+        value: 3_000,
+        balanceDueDate: null,
+      }),
+    ).toMatchObject({
+      ok: true,
+      advanceMinor: 30_000,
+      balanceMinor: 70_000,
+    });
+    const paidInFull: PaymentSchedule = {
+      milestones: [
+        {
+          label: "First",
+          kind: "percent",
+          value: 5_000,
+          due: { kind: "acceptance" },
+        },
+        {
+          label: "Second",
+          kind: "percent",
+          value: 5_000,
+          due: { kind: "event" },
+        },
+      ],
+      balanceDueDate: null,
+    };
+    expect(scheduleAmounts(101, paidInFull)).toMatchObject({
+      ok: true,
+      balanceMinor: 0,
+      milestones: [{ amountMinor: 51 }, { amountMinor: 50 }],
+    });
+    expect(
+      scheduleAmounts(101, {
+        ...paidInFull,
+        milestones: [
+          { ...paidInFull.milestones[0], value: 5_001 },
+          paidInFull.milestones[1],
+        ],
+      }).ok,
+    ).toBe(false);
+  });
+});
 
 describe("refundable same-currency advances", () => {
   it("keeps cash, liability, receivable, revenue and the official receipt in step", async () => {

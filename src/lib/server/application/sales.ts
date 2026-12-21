@@ -1,4 +1,7 @@
-import { requiredDepositMinor, type DepositTerms } from "$lib/sales/deposit-terms.js";
+import {
+  scheduleAmounts,
+  type DepositTerms,
+} from "$lib/sales/deposit-terms.js";
 import { mainCurrencyCode } from "../currency/form.js";
 import { toMinor } from "../ledger/money.js";
 import { computeTotals } from "../queries/sales-doc-shared.js";
@@ -74,14 +77,41 @@ export const createInvoiceShape = {
   ...documentShape,
   dueDate: isoDate.nullable().optional(),
 };
+const advanceAmountShape = {
+  kind: z.enum(["percent", "fixed"]),
+  value: positiveId.max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
+};
+const milestoneDueSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("acceptance") }),
+  z.object({ kind: z.literal("date"), date: isoDate }),
+  z.object({ kind: z.literal("event") }),
+]);
+
 export const createQuotationShape = {
   ...documentShape,
   expiryDate: isoDate.nullable().optional(),
-  depositTerms: z.object({
-    kind: z.enum(["percent", "fixed"]),
-    value: positiveId.max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
-    balanceDueDate: isoDate.nullable(),
-  }).nullable().optional(),
+  depositTerms: z
+    .union([
+      z
+        .object({
+          milestones: z
+            .array(
+              z.object({
+                ...advanceAmountShape,
+                label: z.string().trim().min(1).max(120),
+                due: milestoneDueSchema,
+              }),
+            )
+            .min(1),
+          balanceDueDate: isoDate.nullable(),
+        })
+        .strict(),
+      z
+        .object({ ...advanceAmountShape, balanceDueDate: isoDate.nullable() })
+        .strict(),
+    ])
+    .nullable()
+    .optional(),
 };
 
 export const updateInvoiceShape = z.object(createInvoiceShape).partial().shape;
@@ -379,16 +409,12 @@ function validateDepositTerms(
 ) {
   if (!terms) return null;
   if (currency !== mainCurrencyCode(ctx.db) || rate !== 1)
-    return fail("INVALID_INPUT", "Deposit terms require a quotation in the book currency.");
-  if (terms.kind === "percent" && terms.value > 10_000)
-    return fail("INVALID_INPUT", "Enter a deposit percentage up to 100%.");
-  const minor = toMinor(total, 1);
-  const deposit = requiredDepositMinor(minor, terms);
-  if (!Number.isSafeInteger(minor) || deposit <= 0 || deposit > minor)
-    return fail("INVALID_INPUT", "The required deposit must be between one cent and the quotation total.");
-  if (terms.balanceDueDate && terms.balanceDueDate < issueDate)
-    return fail("INVALID_INPUT", "The balance date cannot be before the quotation date.");
-  return null;
+    return fail(
+      "INVALID_INPUT",
+      "Deposit terms require a quotation in the book currency.",
+    );
+  const schedule = scheduleAmounts(toMinor(total, 1), terms, issueDate);
+  return schedule.ok ? null : fail("INVALID_INPUT", schedule.reason);
 }
 
 export function createQuotation(
@@ -399,9 +425,14 @@ export function createQuotation(
   if (refused) return refused;
   const parsed = createQuotationSchema.safeParse(raw);
   if (!parsed.success) return invalidDocument(parsed.error);
-  const termsError = validateDepositTerms(ctx, parsed.data.depositTerms,
-    computeTotals(parsed.data.lines).total, parsed.data.currency ?? "USD",
-    parsed.data.exchangeRate ?? 1, parsed.data.issueDate);
+  const termsError = validateDepositTerms(
+    ctx,
+    parsed.data.depositTerms,
+    computeTotals(parsed.data.lines).total,
+    parsed.data.currency ?? "USD",
+    parsed.data.exchangeRate ?? 1,
+    parsed.data.issueDate,
+  );
   if (termsError) return termsError;
   const contact = resolveContact(ctx, parsed.data);
   if (!contact.ok) return contact;
@@ -444,7 +475,8 @@ export function updateQuotation(
   if (
     isQuotationSealed(quotation) &&
     (SEALED_SALES_FIELDS.some((f) => patch[f] !== undefined) ||
-      parsed.data.depositTerms !== undefined || Boolean(parsed.data.newContactName))
+      parsed.data.depositTerms !== undefined ||
+      Boolean(parsed.data.newContactName))
   ) {
     return fail(
       "REFUSED",
@@ -452,11 +484,18 @@ export function updateQuotation(
     );
   }
   if (!isQuotationSealed(quotation)) {
-    const termsError = validateDepositTerms(ctx,
-      parsed.data.depositTerms === undefined ? quotation.depositTerms : parsed.data.depositTerms,
-      parsed.data.lines ? computeTotals(parsed.data.lines).total : quotation.total,
-      parsed.data.currency ?? quotation.currency, parsed.data.exchangeRate ?? quotation.exchangeRate,
-      parsed.data.issueDate ?? quotation.issueDate);
+    const termsError = validateDepositTerms(
+      ctx,
+      parsed.data.depositTerms === undefined
+        ? quotation.depositTerms
+        : parsed.data.depositTerms,
+      parsed.data.lines
+        ? computeTotals(parsed.data.lines).total
+        : quotation.total,
+      parsed.data.currency ?? quotation.currency,
+      parsed.data.exchangeRate ?? quotation.exchangeRate,
+      parsed.data.issueDate ?? quotation.issueDate,
+    );
     if (termsError) return termsError;
   }
   if (!patch.contactId && parsed.data.newContactName) {

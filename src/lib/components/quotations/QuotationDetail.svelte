@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { requiredDepositMinor } from '$lib/sales/deposit-terms.js';
+	import { milestoneDueLabel, scheduleAmounts } from '$lib/sales/deposit-terms.js';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -45,7 +45,9 @@
 
 	let advancesExpanded = $state(false);
 	const totalMinor = $derived(quotation.documentTotalMinor);
-	const depositRequired = $derived(quotation.depositTerms ? requiredDepositMinor(totalMinor, quotation.depositTerms) : 0);
+	const proposedAmounts = $derived(quotation.depositTerms ? scheduleAmounts(totalMinor, quotation.depositTerms) : null);
+	const schedule = $derived(proposedAmounts?.ok ? proposedAmounts : null);
+	const depositRequired = $derived(schedule?.advanceMinor ?? 0);
 	const depositReceived = $derived(data.advances?.reduce((total, advance) => total + advance.receivedMinor - advance.refundedMinor, 0) ?? 0);
 
 	function paymentAmount(minor: number) {
@@ -306,15 +308,24 @@
 			/>
 		{:else}
 			<SalesDocLines kind="quotation" doc={quotation} />
-			{#if quotation.depositTerms}
+			{#if schedule}
 				<section class="detail-card">
 					<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
 					<table class="payment-schedule" aria-label="Quotation payment schedule">
 						<thead><tr><th scope="col">Payment</th><th scope="col">Due</th><th scope="col">Amount</th></tr></thead>
 						<tbody>
-							<tr><th scope="row">Refundable deposit</th><td>Upfront</td><td class="num">{paymentAmount(depositRequired)}</td></tr>
-							<tr><th scope="row">Balance</th><td>{quotation.depositTerms.balanceDueDate ? formatDate(quotation.depositTerms.balanceDueDate) : 'On delivery'}</td>
-								<td class="num">{paymentAmount(totalMinor - depositRequired)}</td></tr>
+							{#each schedule.milestones as milestone, index (index)}
+								<tr>
+									<th scope="row">{milestone.label}</th>
+									<td>{milestoneDueLabel(milestone.due, formatDate)}</td>
+									<td class="num">{paymentAmount(milestone.amountMinor)}</td>
+								</tr>
+							{/each}
+							<tr>
+								<th scope="row">Final balance</th>
+								<td>{schedule.balanceDueDate ? formatDate(schedule.balanceDueDate) : 'On delivery'}</td>
+								<td class="num">{paymentAmount(schedule.balanceMinor)}</td>
+							</tr>
 						</tbody>
 					</table>
 				</section>
@@ -331,7 +342,7 @@
 					<div class="detail-row"><span class="detail-key">Net received</span>
 						<span class="detail-val num text-right">{paymentAmount(depositReceived)}</span></div>
 					{#if depositRequired > 0 && depositReceived !== depositRequired}
-						<div class="detail-row"><span class="detail-key">{depositReceived < depositRequired ? 'Deposit shortfall' : 'Deposit excess'}</span>
+						<div class="detail-row"><span class="detail-key">{depositReceived < depositRequired ? 'Advance shortfall' : 'Advance excess'}</span>
 							<span class="detail-val num text-right">{paymentAmount(Math.abs(depositRequired - depositReceived))}</span></div>
 					{/if}
 					{#if !isConverted}
@@ -443,7 +454,7 @@
 	.payment-schedule { width: 100%; border-collapse: collapse; font-size: 13px; }
 	.payment-schedule th, .payment-schedule td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
 	.payment-schedule thead { font-size: 11.5px; color: var(--muted-foreground); }
-	.payment-schedule tbody th { font-weight: 500; }
+	.payment-schedule tbody th { font-weight: 500; overflow-wrap: anywhere; }
 	.payment-schedule tr > :last-child { text-align: right; white-space: nowrap; }
 	.payment-schedule tbody tr:last-child > * { border-bottom: 0; }
 

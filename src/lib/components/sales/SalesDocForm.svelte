@@ -7,7 +7,10 @@
 	import { Textarea } from '$lib/components/ui/textarea/index.js';
 	import { mainCurrency } from '$lib/currency-state.svelte.js';
 	import { CURRENCIES } from '$lib/currency.js';
-	import { parseMinor } from '$lib/money-input.js';
+	import { toMinor } from '$lib/money-input.js';
+	import { scheduleAmounts } from '$lib/sales/deposit-terms.js';
+	import DepositScheduleEditor from './DepositScheduleEditor.svelte';
+	import { depositScheduleDraft, draftPaymentSchedule } from './deposit-schedule-draft.js';
 	import { EntityType } from '$lib/enums.js';
 	import { addDaysISO, daysBetweenISO, localToday } from '$lib/local-date.js';
 	import { isQuotationSealed } from '$lib/sales/status.js';
@@ -80,11 +83,12 @@
 	let exchangeRate = $state('1');
 	let notes = $state('');
 	let terms = $state('');
-	let depositKind = $state<'none' | 'percent' | 'fixed'>('none');
-	let depositValue = $state('');
-	let depositBalanceDue = $state('');
+	let depositDraft = $state(depositScheduleDraft());
 	let reference = $state('');
 	let lines = $state<LineInput[]>([]);
+	const quoteTotalMinor = $derived(toMinor(lines.reduce((total, line) =>
+		line.description.trim() ? total + line.quantity * line.unitPrice : total, 0), 1));
+	const depositTerms = $derived(draftPaymentSchedule(depositDraft));
 	let rateFetching = $state(false);
 	let rateError = $state('');
 	// Bumped by every seed, so the contact picker (which keeps its own label)
@@ -139,7 +143,7 @@
 			notes,
 			terms,
 			reference,
-			depositKind, depositValue, depositBalanceDue,
+			depositDraft,
 			lines
 		]);
 	}
@@ -161,10 +165,7 @@
 		exchangeRate = from ? String(from.exchangeRate) : '1';
 		notes = from?.notes ?? '';
 		terms = from?.terms ?? '';
-		const deposit = from && 'depositTerms' in from ? from.depositTerms : null;
-		depositKind = deposit?.kind ?? 'none';
-		depositValue = deposit ? (deposit.value / 100).toFixed(2) : '';
-		depositBalanceDue = deposit?.balanceDueDate ?? '';
+		depositDraft = depositScheduleDraft(from && 'depositTerms' in from ? from.depositTerms : null);
 		reference = from?.reference ?? '';
 		lines = from
 			? from.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
@@ -225,13 +226,6 @@
 	export function blockedBy(): string | null {
 		// What a sealed document could be blocked on is fixed, and was fine when sent.
 		if (sealed) return null;
-		if (kind === 'quotation' && depositKind !== 'none') {
-			if (depositBalanceDue && depositBalanceDue < issueDate) return 'The balance date cannot be before the quotation date.';
-			const deposit = parseMinor(depositValue);
-			if (currency !== mainCurrency()) return 'Use the book currency for a refundable deposit.';
-			if (!deposit.ok || deposit.minor <= 0 || (depositKind === 'percent' && deposit.minor > 10_000))
-				return 'Enter a valid deposit amount or percentage.';
-		}
 		if (!contactId && !contactName) return 'Choose a customer.';
 		if (!lines.some((l) => l.description.trim())) return 'Add at least one line item.';
 		// A blank line is dropped on save; one with a price is not blank, and
@@ -240,6 +234,14 @@
 			return 'Give every priced line a description.';
 		const rate = parseFloat(exchangeRate);
 		if (exchangeRate.trim() && !(rate > 0)) return 'The exchange rate must be more than zero.';
+		if (kind === 'quotation' && depositDraft.milestones.length > 0) {
+			if (currency !== mainCurrency() || rate !== 1) return 'Use the book currency for a payment schedule.';
+			if (!depositTerms.ok) return depositTerms.reason;
+			if (depositTerms.terms) {
+				const amounts = scheduleAmounts(quoteTotalMinor, depositTerms.terms, issueDate);
+				if (!amounts.ok) return amounts.reason;
+			}
+		}
 		return null;
 	}
 
@@ -251,14 +253,9 @@
 			reference: reference || null
 		};
 		if (sealed) return wording;
-		const deposit = parseMinor(depositValue);
 		return {
 			...wording,
-			...(kind === 'quotation' ? {
-				depositTerms: depositKind !== 'none' && deposit.ok
-					? { kind: depositKind, value: deposit.minor, balanceDueDate: depositBalanceDue || null }
-					: null
-			} : {}),
+			...(kind === 'quotation' && depositTerms.ok ? { depositTerms: depositTerms.terms } : {}),
 			issueDate,
 			contactId: resolvedContactId,
 			currency,
@@ -431,34 +428,8 @@
 </section>
 
 {#if kind === 'quotation' && !sealed}
-	<section class="detail-card">
-		<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
-		<div class="field">
-			<span class="field-label" id={id('deposit-type')}>Refundable deposit</span>
-			<div class="seg sm term-chips" role="group" aria-labelledby={id('deposit-type')}>
-				{#each [{ value: 'none', label: 'None' }, { value: 'percent', label: 'Percentage' }, { value: 'fixed', label: 'Fixed amount' }] as option (option.value)}
-					<button type="button" class="seg-btn" class:active={depositKind === option.value}
-						aria-pressed={depositKind === option.value}
-						onclick={() => (depositKind = option.value as typeof depositKind)}>{option.label}</button>
-				{/each}
-			</div>
-		</div>
-		{#if depositKind !== 'none'}
-			<div class="field-grid field">
-				<div>
-					<label class="field-label" for={id('deposit-value')}>
-						{depositKind === 'percent' ? 'Deposit (%)' : 'Deposit (' + currency + ')'}
-					</label>
-					<Input id={id('deposit-value')} inputmode="decimal" bind:value={depositValue} />
-				</div>
-				<div>
-					<span class="field-label" id={id('deposit-due')}>Balance due</span>
-					<DatePicker name="depositBalanceDue" bind:value={depositBalanceDue} min={issueDate}
-						labelledBy={id('deposit-due')} placeholder="On delivery" clearable clearLabel="Set balance due on delivery" />
-				</div>
-			</div>
-		{/if}
-	</section>
+	<DepositScheduleEditor bind:draft={depositDraft} {issueDate} {currency} totalMinor={quoteTotalMinor}
+		enabled={currency === mainCurrency()} />
 {/if}
 <section class="detail-card">
 	<div class="detail-card-head"><span class="detail-card-title">Notes and terms</span></div>

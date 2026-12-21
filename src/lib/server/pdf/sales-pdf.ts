@@ -1,4 +1,7 @@
-import { requiredDepositMinor } from "$lib/sales/deposit-terms.js";
+import {
+  milestoneDueLabel,
+  scheduleAmounts,
+} from "$lib/sales/deposit-terms.js";
 import { fmtDate, fmtMoney } from "./layout.js";
 import { existsSync } from "fs";
 import { join } from "path";
@@ -127,11 +130,18 @@ export function salesPdfData(
 
   if (kind === "quotation") {
     const quotation = doc as Quotation;
-    const terms = quotation.depositTerms;
-    const gross = toMinor(quotation.total, 1);
-    const required = terms ? requiredDepositMinor(gross, terms) : 0;
-    const schedule = terms
-      ? `Refundable deposit required: ${fmtMoney(required / 100, quotation.currency)}. Remaining ${fmtMoney((gross - required) / 100, quotation.currency)} due ${terms.balanceDueDate ? fmtDate(terms.balanceDueDate) : "on delivery"}.`
+    const amounts = quotation.depositTerms
+      ? scheduleAmounts(toMinor(quotation.total, 1), quotation.depositTerms)
+      : null;
+    const schedule = amounts?.ok
+      ? [
+          "Payment schedule",
+          ...amounts.milestones.map(
+            ({ label, due, amountMinor }) =>
+              `${label} · ${milestoneDueLabel(due, fmtDate)} · ${fmtMoney(amountMinor / 100, quotation.currency)}`,
+          ),
+          `Final balance · ${amounts.balanceDueDate ? fmtDate(amounts.balanceDueDate) : "On delivery"} · ${fmtMoney(amounts.balanceMinor / 100, quotation.currency)}`,
+        ].join("\n")
       : null;
     return {
       document: {

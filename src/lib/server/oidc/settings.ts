@@ -11,6 +11,7 @@ import { z } from "zod";
 import {
   authenticationSettings,
   groups,
+  oidcAccessGroups,
   oidcAttempts,
   sessions,
   users,
@@ -121,15 +122,82 @@ export function allowsPassword(
   );
 }
 
+export function keepsIndependentAdministrator(
+  db: LedgerDb,
+  settings: AuthenticationSettings,
+  change?: SuperuserChange,
+): boolean {
+  const candidates = db
+    .select()
+    .from(users)
+    .where(
+      and(
+        eq(users.disabled, false),
+        isNull(users.oidcManagedBy),
+        isNull(users.oidcAccessIssuer),
+      ),
+    )
+    .all()
+    .filter(
+      (user) =>
+        user.passwordHash &&
+        (settings.internalAuthenticationEnabled ||
+          settings.recoveryUserIds.includes(user.id)),
+    )
+    .map((user) => user.id);
+  return keepsASuperuser(db, change, candidates);
+}
+
 export function keepsRecoveryAdministrator(
   db: LedgerDb,
   change: SuperuserChange,
 ) {
   const { stored } = readAuthentication(db);
+  if (
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(isNotNull(users.oidcAccessIssuer))
+      .get()
+  )
+    return keepsIndependentAdministrator(db, stored, change);
   return (
     stored.internalAuthenticationEnabled ||
     keepsASuperuser(db, change, stored.recoveryUserIds)
   );
+}
+
+export function validateGroupMapping(
+  db: LedgerDb,
+  settings: AuthenticationSettings,
+  requireDefault: boolean,
+) {
+  const selectableGroups = db.select().from(groups).all();
+  if (requireDefault || settings.defaultGroupId !== null) {
+    const group = selectableGroups.find(
+      (candidate) => candidate.id === settings.defaultGroupId,
+    );
+    if (!group || group.name === PROTECTED_GROUP || group.isSuperuser)
+      throw new AuthenticationSettingsError(
+        "Select an existing, unprotected default group.",
+      );
+  }
+  if (
+    settings.groupMappings.some(
+      ({ groupId }) => !selectableGroups.some((group) => group.id === groupId),
+    )
+  )
+    throw new AuthenticationSettingsError(
+      "Select an existing group for each mapping.",
+    );
+  if (
+    new Set(
+      settings.groupMappings.map(({ externalGroup, groupId }) =>
+        JSON.stringify([externalGroup, groupId]),
+      ),
+    ).size !== settings.groupMappings.length
+  )
+    throw new AuthenticationSettingsError("Remove duplicate group mappings.");
 }
 
 export function allowedProviderUrl(value: string | URL): URL {
@@ -296,35 +364,13 @@ export function saveAuthentication(
         throw new AuthenticationSettingsConflict(
           "Authentication settings changed. Reload and try again.",
         );
-      const selectableGroups = tx.select().from(groups).all();
-      if (next.jitEnabled) {
-        const group = selectableGroups.find(
-          (candidate) => candidate.id === next.defaultGroupId,
-        );
-        if (!group || group.name === PROTECTED_GROUP || group.isSuperuser)
-          throw new AuthenticationSettingsError(
-            "Select an existing, unprotected default group.",
-          );
-        if (
-          next.groupMappings.some(
-            ({ groupId }) =>
-              !selectableGroups.some((group) => group.id === groupId),
-          )
-        )
-          throw new AuthenticationSettingsError(
-            "Select an existing group for each mapping.",
-          );
-        if (
-          new Set(
-            next.groupMappings.map((mapping) =>
-              JSON.stringify([mapping.externalGroup, mapping.groupId]),
-            ),
-          ).size !== next.groupMappings.length
-        )
-          throw new AuthenticationSettingsError(
-            "Remove duplicate group mappings.",
-          );
-      }
+      const usingMappedAccess = !!tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.oidcAccessIssuer, next.authority))
+        .get();
+      if (next.oidcEnabled)
+        validateGroupMapping(tx, next, next.jitEnabled || usingMappedAccess);
       next.recoveryUserIds = [...new Set(next.recoveryUserIds)];
       const accounts = tx.select().from(users).all();
       const currentSession = tx
@@ -345,7 +391,10 @@ export function saveAuthentication(
         next.recoveryUserIds.some(
           (userId) =>
             !accounts.some(
-              (user) => user.id === userId && !user.oidcManagedBy,
+              (user) =>
+                user.id === userId &&
+                !user.oidcManagedBy &&
+                !user.oidcAccessIssuer,
             ) || !keepsASuperuser(tx, undefined, [userId]),
         )
       )
@@ -366,6 +415,14 @@ export function saveAuthentication(
             "Select your account as a recovery administrator or sign in with OIDC first.",
           );
       }
+
+      if (
+        accounts.some((user) => user.oidcAccessIssuer) &&
+        !keepsIndependentAdministrator(tx, next)
+      )
+        throw new AuthenticationSettingsError(
+          "Keep an enabled local administrator outside OIDC permission management.",
+        );
 
       const changedProvider =
         next.authority !== previous.stored.authority ||
@@ -397,6 +454,20 @@ export function saveAuthentication(
         .onConflictDoUpdate({ target: authenticationSettings.id, set: record })
         .run();
       tx.delete(oidcAttempts).run();
+      if (
+        changedProvider ||
+        changedSecret ||
+        changes.some(({ field }) =>
+          [
+            "oidcEnabled",
+            "groupsClaim",
+            "additionalScopes",
+            "defaultGroupId",
+            "groupMappings",
+          ].includes(field),
+        )
+      )
+        tx.delete(oidcAccessGroups).run();
       if (!next.oidcEnabled || changedProvider || changedSecret)
         tx.delete(sessions).where(isNotNull(sessions.oidcConfiguration)).run();
       if (!next.internalAuthenticationEnabled)

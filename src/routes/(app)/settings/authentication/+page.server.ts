@@ -52,20 +52,20 @@ export const actions: Actions = {
             : current.stored.authority,
           clientId: oidcEnabled ? string("clientId") : current.stored.clientId,
           recoveryUserIds: form.getAll("recoveryUserId").map(Number),
-          additionalScopes: jitEnabled
+          additionalScopes: oidcEnabled
             ? string("additionalScopes")
             : current.stored.additionalScopes,
           jitEnabled,
           requireVerifiedEmail: jitEnabled
             ? form.has("requireVerifiedEmail")
             : current.stored.requireVerifiedEmail,
-          defaultGroupId: jitEnabled
+          defaultGroupId: oidcEnabled
             ? Number(string("defaultGroupId")) || null
             : current.stored.defaultGroupId,
-          groupsClaim: jitEnabled
+          groupsClaim: oidcEnabled
             ? string("groupsClaim")
             : current.stored.groupsClaim,
-          groupMappings: jitEnabled
+          groupMappings: oidcEnabled
             ? external.map((externalGroup, index) => ({
                 externalGroup:
                   typeof externalGroup === "string"

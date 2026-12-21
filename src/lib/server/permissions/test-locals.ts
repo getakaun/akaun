@@ -2,6 +2,7 @@ import {
   groupDelegations,
   groupGrants,
   groups,
+  personalAccessTokens,
   userGroups,
 } from "../db/schema.js";
 import type { LedgerDb } from "../ledger/types.js";
@@ -12,6 +13,7 @@ import {
   LEAF_PERMISSIONS,
   type LeafPermission,
 } from "$lib/permissions/catalog.js";
+import { hashToken, mintPat } from "../tokens/pat.js";
 import { createToken } from "../tokens/manage.js";
 import { loadRoleAccess } from "../permissions.js";
 
@@ -109,4 +111,26 @@ export function issueTestToken(
   });
   if (!created.ok) throw new Error(created.reason);
   return created.value.token;
+}
+
+// Seed a token already present in an older database before modern role queries can run.
+export function seedStoredTestToken(
+  db: LedgerDb,
+  userId: number,
+  permissions: string[],
+  name: string,
+): string {
+  const token = mintPat();
+  db.insert(personalAccessTokens)
+    .values({
+      userId,
+      createdBy: userId,
+      name,
+      tokenHash: hashToken(token),
+      lastFour: token.slice(-4),
+      permissions: JSON.stringify(permissions),
+      createdAt: Date.now(),
+    })
+    .run();
+  return token;
 }

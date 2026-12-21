@@ -2,12 +2,13 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types.js';
 import { and, eq } from 'drizzle-orm';
 import { db } from '$lib/server/db/client.js';
-import { users, userGroups, groups } from '$lib/server/db/schema.js';
+import { users, userGroups } from '$lib/server/db/schema.js';
 import { keepsRecoveryAdministrator } from '$lib/server/oidc/settings.js';
 import { can } from '$lib/server/permissions.js';
 import {
 	auditUser,
 	keepsASuperuser,
+  memberships,
 	LAST_SUPERUSER_MESSAGE,
 	userAuditSnapshot
 } from '$lib/server/admin/access.js';
@@ -16,14 +17,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
 	if (!can(locals, 'users.manage')) return new Response('Forbidden', { status: 403 });
 
 	const userId = parseInt(params.id);
-	const memberships = db
-		.select({ id: groups.id, name: groups.name, isSuperuser: groups.isSuperuser })
-		.from(userGroups)
-		.innerJoin(groups, eq(userGroups.groupId, groups.id))
-		.where(eq(userGroups.userId, userId))
-		.all();
-
-	return json(memberships);
+	return json(memberships(db, userId));
 };
 
 export const PATCH: RequestHandler = async ({ locals, params, request }) => {
@@ -39,6 +33,8 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     return json({ error: 'Select existing groups.' }, { status: 400 });
   const groupIds = [...new Set<number>(selection)];
   const problem = db.transaction((tx) => {
+    if (tx.select({ source: users.oidcAccessIssuer }).from(users).where(eq(users.id, userId)).get()?.source)
+      return 'This account’s permissions are managed through OIDC.';
     const change = { userId, groupIds };
     if (!keepsASuperuser(tx, change)) return LAST_SUPERUSER_MESSAGE;
     if (!keepsRecoveryAdministrator(tx, change)) return 'Keep at least one enabled recovery administrator.';

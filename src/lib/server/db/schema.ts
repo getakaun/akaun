@@ -22,6 +22,7 @@ export const users = sqliteTable("users", {
   username: text("username").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
   oidcManagedBy: text("oidc_managed_by"),
+  oidcAccessIssuer: text("oidc_access_issuer"),
   disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
   role: text("role").notNull().default("owner"),
   name: text("name"),
@@ -306,6 +307,16 @@ export const oidcGroupMemberships = sqliteTable("oidc_group_memberships", {
 }, (t) => [
   primaryKey({ columns: [t.userId, t.groupId] }),
   foreignKey({ columns: [t.userId, t.groupId], foreignColumns: [userGroups.userId, userGroups.groupId] }).onDelete("cascade"),
+]);
+
+// Sign-in snapshots for explicitly enrolled accounts. Their local assignments
+// remain available if an administrator switches back to local permissions.
+export const oidcAccessGroups = sqliteTable("oidc_access_groups", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  groupId: integer("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.groupId] }),
+  index("oidc_access_groups_group_idx").on(t.groupId),
 ]);
 
 export const oidcAttempts = sqliteTable("oidc_attempts", {

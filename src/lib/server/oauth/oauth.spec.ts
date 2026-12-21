@@ -295,6 +295,7 @@ describe("OAuth authorization and persistence", () => {
           ...(user as object),
           bearerToken: null,
           oidcManagedBy: null,
+          oidcAccessIssuer: null,
           disabled: false,
         })),
       );

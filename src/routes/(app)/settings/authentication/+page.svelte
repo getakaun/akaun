@@ -315,111 +315,110 @@
                 {/if}
               </div>
 
-              {#if values.jitEnabled}
-                <div class="set-rows auth-extra">
-                  <div class="set-row auth-field">
-                    <div>
-                      <label class="set-row-label" for="defaultGroupId"
-                        >Default group</label
-                      >
-                      <p class="auth-hint" id="defaultGroup-help">
-                        Used for new accounts without a matching group mapping.
-                      </p>
-                    </div>
-                    <select
-                      id="defaultGroupId"
-                      name="defaultGroupId"
+              <div class="set-rows auth-extra">
+                <div class="set-row auth-field">
+                  <div>
+                    <label class="set-row-label" for="defaultGroupId"
+                      >Default group</label
+                    >
+                    <p class="auth-hint" id="defaultGroup-help">
+                      Used when the provider sends no matching group. Select a
+                      default before enrolling linked accounts.
+                    </p>
+                  </div>
+                  <select
+                    id="defaultGroupId"
+                    name="defaultGroupId"
+                    required={values.jitEnabled}
+                    aria-describedby="defaultGroup-help"
+                    value={values.defaultGroupId ?? ""}
+                    onchange={(event) =>
+                      (values.defaultGroupId =
+                        Number(event.currentTarget.value) || null)}
+                  >
+                    <option value="" disabled>Select a group</option>
+                    {#each data.groups.filter((group) => group.defaultAllowed) as group (group.id)}
+                      <option value={group.id}>{group.name}</option>
+                    {/each}
+                  </select>
+                </div>
+                {@render field(
+                  "groupsClaim",
+                  "Groups claim",
+                  "The ID token claim that lists groups or roles, such as groups or entitlements.",
+                  256,
+                )}
+                {@render field(
+                  "additionalScopes",
+                  "Additional scopes",
+                  "Separate scope names with spaces. Akaun always requests openid, profile and email." +
+                    (needsScope
+                      ? ` Add the scope your provider uses to return the ${values.groupsClaim.trim()} claim.`
+                      : ""),
+                  1300,
+                )}
+              </div>
+
+              <h3 class="set-subsection-label">Group mapping</h3>
+              <p class="auth-hint">
+                Akaun applies these mappings at sign-in to accounts created
+                through JIT and to linked accounts enrolled under Users &amp;
+                Groups. Changing the mapping clears enrolled accounts’ synced
+                access until their next successful SSO sign-in.
+              </p>
+              <div class="auth-mappings">
+                {#each values.groupMappings as mapping, index (mapping)}
+                  <div class="auth-mapping">
+                    <Input
+                      name="externalGroup"
+                      aria-label={`Claim value ${index + 1}`}
+                      placeholder="Claim value"
+                      autocomplete="off"
                       required
-                      aria-describedby="defaultGroup-help"
-                      value={values.defaultGroupId ?? ""}
+                      maxlength={256}
+                      bind:value={mapping.externalGroup}
+                    />
+                    <select
+                      name="groupId"
+                      aria-label={`Akaun group ${index + 1}`}
+                      required
+                      value={mapping.groupId || ""}
                       onchange={(event) =>
-                        (values.defaultGroupId =
-                          Number(event.currentTarget.value) || null)}
+                        (mapping.groupId = Number(event.currentTarget.value))}
                     >
                       <option value="" disabled>Select a group</option>
-                      {#each data.groups.filter((group) => group.defaultAllowed) as group (group.id)}
+                      {#each data.groups as group (group.id)}
                         <option value={group.id}>{group.name}</option>
                       {/each}
                     </select>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove mapping ${index + 1}`}
+                      onclick={() => values.groupMappings.splice(index, 1)}
+                      ><X /></Button
+                    >
                   </div>
-                  {@render field(
-                    "groupsClaim",
-                    "Groups claim",
-                    "The ID token claim that lists groups or roles, such as groups or entitlements.",
-                    256,
-                  )}
-                  {@render field(
-                    "additionalScopes",
-                    "Additional scopes",
-                    "Separate scope names with spaces. Akaun always requests openid, profile and email." +
-                      (needsScope
-                        ? ` Add the scope your provider uses to return the ${values.groupsClaim.trim()} claim.`
-                        : ""),
-                    1300,
-                  )}
-                </div>
-
-                <h3 class="set-subsection-label">Group mapping</h3>
-                <p class="auth-hint">
-                  Akaun applies these mappings at sign-in to accounts created
-                  through JIT. Manually linked accounts use the groups assigned
-                  under Users &amp; Groups. When you remove a mapping, Akaun
-                  removes the group it granted at the next sign-in.
+                {/each}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="justify-self-start"
+                  disabled={disabled || values.groupMappings.length >= 50}
+                  onclick={() =>
+                    values.groupMappings.push({
+                      externalGroup: "",
+                      groupId: 0,
+                    })}><Plus /> Add mapping</Button
+                >
+              </div>
+              {#if mapsProtectedGroup}
+                <p class="auth-notice" role="status">
+                  Mapping a protected group grants its full access, including
+                  settings, to everyone in the matching provider group.
                 </p>
-                <div class="auth-mappings">
-                  {#each values.groupMappings as mapping, index (mapping)}
-                    <div class="auth-mapping">
-                      <Input
-                        name="externalGroup"
-                        aria-label={`Claim value ${index + 1}`}
-                        placeholder="Claim value"
-                        autocomplete="off"
-                        required
-                        maxlength={256}
-                        bind:value={mapping.externalGroup}
-                      />
-                      <select
-                        name="groupId"
-                        aria-label={`Akaun group ${index + 1}`}
-                        required
-                        value={mapping.groupId || ""}
-                        onchange={(event) =>
-                          (mapping.groupId = Number(event.currentTarget.value))}
-                      >
-                        <option value="" disabled>Select a group</option>
-                        {#each data.groups as group (group.id)}
-                          <option value={group.id}>{group.name}</option>
-                        {/each}
-                      </select>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Remove mapping ${index + 1}`}
-                        onclick={() => values.groupMappings.splice(index, 1)}
-                        ><X /></Button
-                      >
-                    </div>
-                  {/each}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    class="justify-self-start"
-                    disabled={disabled || values.groupMappings.length >= 50}
-                    onclick={() =>
-                      values.groupMappings.push({
-                        externalGroup: "",
-                        groupId: 0,
-                      })}><Plus /> Add mapping</Button
-                  >
-                </div>
-                {#if mapsProtectedGroup}
-                  <p class="auth-notice" role="status">
-                    Mapping a protected group grants its full access, including
-                    settings, to everyone in the matching provider group.
-                  </p>
-                {/if}
               {/if}
             {/if}
 

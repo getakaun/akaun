@@ -16,6 +16,7 @@ import {
   linkIdentity,
   receiveLogout,
   signIn,
+  setLinkedOidcAccess,
   unlinkIdentity,
 } from "./accounts.js";
 import {
@@ -43,6 +44,8 @@ import {
   opaque,
 } from "../oauth/service.js";
 import { resolveAccess } from "../permissions.js";
+import { issueTestToken } from "../permissions/test-locals.js";
+import { patLocals } from "../tokens/pat.js";
 
 const issuer = "https://provider.example.test/application/o/akaun/";
 const origin = "https://akaun.example.test";
@@ -493,6 +496,100 @@ describe("OpenFarm OIDC behavior", () => {
       const managedReviewer = resolveAccess(db, managed);
       expect(managedReviewer.permissions.has("records.read")).toBe(true);
       expect(managedReviewer.permissions.has("users.manage")).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
+  it("enrolls a linked local account with JIT off and applies entitlements to existing sessions and credentials", () => {
+    const { db, close, administrator, local, settings, env } = fixture();
+    try {
+      const signInWith = (entitlements: string[] | undefined) =>
+        db.transaction((tx) =>
+          signIn(
+            tx,
+            readAuthentication(tx),
+            "linked",
+            null,
+            {
+              ...claims,
+              entitlements,
+            },
+            Date.now(),
+          ),
+        );
+      const providerSettings = {
+        ...settings,
+        jitEnabled: false,
+        groupsClaim: "entitlements",
+        additionalScopes: "entitlements",
+        groupMappings: [
+          { externalGroup: "admin", groupId: 1 },
+          { externalGroup: "reviewer", groupId: 2 },
+        ],
+      };
+      saveAuthentication(
+        db,
+        providerSettings,
+        readAuthentication(db).revision,
+        "",
+        1,
+        administrator,
+        env,
+      );
+      linkIdentity(db, readAuthentication(db), administrator, "recovery");
+      expect(() =>
+        db.transaction((tx) => setLinkedOidcAccess(tx, 1, true)),
+      ).toThrow("local administrator");
+      expect(() =>
+        db.transaction((tx) => setLinkedOidcAccess(tx, 2, true)),
+      ).toThrow("linked");
+      linkIdentity(db, readAuthentication(db), local, "linked");
+      db.insert(schema.userGroups).values({ userId: 2, groupId: 1 }).run();
+      db.insert(schema.userGrants)
+        .values({ userId: 2, permission: "records.create" })
+        .run();
+      db.insert(schema.groupGrants)
+        .values({ groupId: 2, permission: "records.read" })
+        .run();
+      db.insert(schema.groupDelegations)
+        .values({ groupId: 2, permission: "records.read" })
+        .run();
+
+      db.transaction((tx) => setLinkedOidcAccess(tx, 2, true));
+      expect(getSessionUser(db, local)?.id).toBe(2);
+      expect(resolveAccess(db, 2).permissions.size).toBe(0);
+      expect(() => signInWith(undefined)).toThrow(
+        "invalid_or_missing_groups_claim",
+      );
+      expect(getSessionUser(db, signInWith(["admin"]))?.id).toBe(2);
+      expect(resolveAccess(db, 2).permissions.has("users.manage")).toBe(true);
+      const accessCeiling = ["records.read", "records.create"];
+      const token = "Bearer " + issueTestToken(db, 2, accessCeiling);
+      expect(patLocals(db, token)?.permissions?.has("records.create")).toBe(
+        true,
+      );
+
+      expect(getSessionUser(db, signInWith(["reviewer"]))?.id).toBe(2);
+      expect(resolveAccess(db, 2).permissions.has("users.manage")).toBe(false);
+      expect([...patLocals(db, token)!.permissions!]).toEqual(["records.read"]);
+      expect([...resolveAccess(db, 2).permissions]).toEqual(["records.read"]);
+      signInWith([]);
+      expect([...resolveAccess(db, 2).permissions]).toEqual(["records.read"]);
+
+      saveAuthentication(
+        db,
+        { ...providerSettings, additionalScopes: "groups entitlements" },
+        readAuthentication(db).revision,
+        "",
+        1,
+        administrator,
+        env,
+      );
+      expect(resolveAccess(db, 2).permissions.size).toBe(0);
+      db.transaction((tx) => setLinkedOidcAccess(tx, 2, false));
+      expect(findIdentity(db, issuer, 2)).toEqual({ userId: 2 });
+      expect(resolveAccess(db, 2).permissions.has("users.manage")).toBe(true);
     } finally {
       close();
     }

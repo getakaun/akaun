@@ -2,12 +2,13 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types.js';
 import { eq } from 'drizzle-orm';
 import { db } from '$lib/server/db/client.js';
-import { groups, userGroups } from '$lib/server/db/schema.js';
-import { keepsRecoveryAdministrator } from '$lib/server/oidc/settings.js';
+import { groups } from '$lib/server/db/schema.js';
+import { keepsRecoveryAdministrator, readAuthentication } from '$lib/server/oidc/settings.js';
 import { can } from '$lib/server/permissions.js';
 import {
 	auditGroup,
 	groupAuditSnapshot,
+  groupAssignedUsers,
 	groupView,
 	keepsASuperuser,
 	LAST_SUPERUSER_MESSAGE,
@@ -45,6 +46,8 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 	if (body.isSuperuser !== undefined) patch.isSuperuser = Boolean(body.isSuperuser);
   if (!Object.keys(patch).length) return json({ success: true });
   const problem = db.transaction((tx) => {
+    if (patch.isSuperuser === true && readAuthentication(tx).stored.defaultGroupId === groupId)
+      return 'Choose a different OIDC default group before granting full access to this group.';
     if (patch.isSuperuser === false) {
       const change = { demoteGroupId: groupId };
       if (!keepsASuperuser(tx, change)) return LAST_SUPERUSER_MESSAGE;
@@ -67,15 +70,14 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
 	if (group.name === PROTECTED_GROUP) {
 		return json({ error: 'Administrators group cannot be deleted' }, { status: 400 });
 	}
-	const members = db.select({ userId: userGroups.userId }).from(userGroups).where(eq(userGroups.groupId, groupId)).all();
-	if (members.length > 0) {
-		return json({ error: 'Cannot delete a group with members. Remove all members first.' }, { status: 400 });
-	}
-
-	db.transaction((tx) => {
-		const before = groupAuditSnapshot(tx, groupId);
-		tx.delete(groups).where(eq(groups.id, groupId)).run();
-		auditGroup(tx, locals.user!.id, groupId, before, null);
-	});
-	return json({ success: true });
+  const removed = db.transaction((tx) => {
+    if (groupAssignedUsers(tx, groupId).length) return false;
+    const before = groupAuditSnapshot(tx, groupId);
+    tx.delete(groups).where(eq(groups.id, groupId)).run();
+    auditGroup(tx, locals.user!.id, groupId, before, null);
+    return true;
+  }, { behavior: 'immediate' });
+  return removed
+    ? json({ success: true })
+    : json({ error: 'Cannot delete a group with members. Remove all members first.' }, { status: 400 });
 };

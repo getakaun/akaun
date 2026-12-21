@@ -3,6 +3,7 @@ import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { JWTPayload } from "jose";
 import {
   groups,
+  oidcAccessGroups,
   oidcAttempts,
   oidcGroupMemberships,
   oidcIdentities,
@@ -15,6 +16,9 @@ import type { LedgerDb } from "../ledger/types.js";
 import { createSession } from "../auth.js";
 import {
   allowsPassword,
+  AuthenticationSettingsError,
+  keepsIndependentAdministrator,
+  validateGroupMapping,
   readAuthentication,
   digest,
   type AuthenticationSnapshot,
@@ -99,7 +103,7 @@ export function canUnlinkIdentity(
   settings: AuthenticationSnapshot,
   account: Pick<
     typeof users.$inferSelect,
-    "id" | "disabled" | "oidcManagedBy" | "passwordHash"
+    "id" | "disabled" | "oidcManagedBy" | "oidcAccessIssuer" | "passwordHash"
   >,
 ): boolean {
   const normalPolicy = {
@@ -109,6 +113,7 @@ export function canUnlinkIdentity(
   return (
     !account.disabled &&
     !account.oidcManagedBy &&
+    !account.oidcAccessIssuer &&
     !!account.passwordHash &&
     allowsPassword(normalPolicy, account.id)
   );
@@ -224,6 +229,94 @@ export async function unlinkIdentity(
     },
     { behavior: "immediate" },
   );
+}
+
+/** Applies an administrator’s policy change inside the user update transaction. */
+export function setLinkedOidcAccess(
+  db: LedgerDb,
+  userId: number,
+  enabled: boolean,
+) {
+  const user = db.select().from(users).where(eq(users.id, userId)).get();
+  if (!user || user.oidcManagedBy)
+    throw new AuthenticationSettingsError(
+      "Select an existing, manually linked account.",
+    );
+  if (!!user.oidcAccessIssuer === enabled) return;
+
+  const settings = readAuthentication(db);
+  const authority = settings.stored.authority;
+  if (enabled) {
+    if (
+      !settings.enabled ||
+      user.disabled ||
+      !findIdentity(db, authority, userId)
+    )
+      throw new AuthenticationSettingsError(
+        "The account must be enabled and linked to the configured OIDC provider.",
+      );
+    if (settings.stored.recoveryUserIds.includes(userId))
+      throw new AuthenticationSettingsError(
+        "Recovery administrators must keep local permissions.",
+      );
+    validateGroupMapping(db, settings.stored, true);
+    if (
+      !keepsIndependentAdministrator(db, settings.stored, {
+        disableUserId: userId,
+      })
+    )
+      throw new AuthenticationSettingsError(
+        "Keep another enabled local administrator outside OIDC permission management.",
+      );
+  }
+  db.delete(oidcAccessGroups).where(eq(oidcAccessGroups.userId, userId)).run();
+  db.update(users)
+    .set({ oidcAccessIssuer: enabled ? authority : null })
+    .where(eq(users.id, userId))
+    .run();
+}
+
+function syncLinkedOidcAccess(
+  db: LedgerDb,
+  settings: AuthenticationSnapshot,
+  userId: number,
+  claims: JWTPayload,
+) {
+  const { defaultGroupId, groupMappings, groupsClaim } = settings.stored;
+  const claim = claims[groupsClaim];
+  const entitlements =
+    typeof claim === "string" && claim.trim() ? [claim] : claim;
+  if (
+    !Array.isArray(entitlements) ||
+    entitlements.some((value) => typeof value !== "string" || !value.trim())
+  )
+    throw new SignInRejected("invalid_or_missing_groups_claim");
+  try {
+    validateGroupMapping(db, settings.stored, true);
+  } catch (error) {
+    if (!(error instanceof AuthenticationSettingsError)) throw error;
+    throw new SignInRejected("invalid_group_mapping");
+  }
+  const desired = new Set(
+    groupMappings
+      .filter(({ externalGroup }) => entitlements.includes(externalGroup))
+      .map(({ groupId }) => groupId),
+  );
+  if (desired.size === 0) desired.add(defaultGroupId!);
+  const before = userAuditSnapshot(db, userId);
+  db.delete(oidcAccessGroups).where(eq(oidcAccessGroups.userId, userId)).run();
+  db.insert(oidcAccessGroups)
+    .values([...desired].map((groupId) => ({ userId, groupId })))
+    .run();
+  const changes = diffRecords(before, userAuditSnapshot(db, userId));
+  if (changes.length)
+    recordAudit(db, {
+      recordType: "user",
+      recordId: userId,
+      userId: null,
+      action: "update",
+      changes,
+    });
 }
 
 function provisionAccount(
@@ -433,6 +526,8 @@ export function signIn(
   const user =
     existing?.user ?? provisionAccount(db, settings, subject, claims);
   if (user.disabled) throw new SignInRejected("account_disabled_or_removed");
+  if (user.oidcAccessIssuer === settings.stored.authority)
+    syncLinkedOidcAccess(db, settings, user.id, claims);
   if (
     user.oidcManagedBy === settings.stored.authority &&
     settings.stored.jitEnabled

@@ -273,7 +273,11 @@
               </p>
             </div>
             {#if data.sso.linked && !data.managed}
-              <p class="text-sm text-muted-foreground">This account’s permissions come from its groups and grants in Akaun.</p>
+              <p class="text-sm text-muted-foreground">
+                {data.sso.permissionsManaged
+                  ? 'Your sign-in provider manages this account’s permissions. Ask an Akaun administrator to switch back to local permissions before unlinking.'
+                  : 'This account’s permissions come from its groups and grants in Akaun.'}
+              </p>
             {/if}
             {#if data.sso.result === 'linked'}
               <p role="status" class="text-sm">Your account was linked.</p>
@@ -303,7 +307,7 @@
                   Unlink {data.sso.displayName}
                 </Button>
               {/if}
-            {:else if data.sso.linked}
+            {:else if data.sso.linked && !data.sso.permissionsManaged}
               <p class="text-sm text-muted-foreground">
                 {data.managed
                   ? 'This account was created by your sign-in provider and uses it to sign in.'

@@ -31,6 +31,7 @@ export function authenticationAdminView(db: LedgerDb, env: NodeJS.ProcessEnv) {
         eq(groups.isSuperuser, true),
         eq(users.disabled, false),
         isNull(users.oidcManagedBy),
+        isNull(users.oidcAccessIssuer),
       ),
     )
     .orderBy(users.username)

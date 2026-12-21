@@ -8,7 +8,7 @@ import { applyMigrationRange } from "./auto-upgrade.js";
 import { migrateBook } from "./migrate-book.js";
 import type { LedgerDb } from "../ledger/types.js";
 import { seedGroups } from "../admin/seed-groups.js";
-import { grantGroup, issueTestToken } from "../permissions/test-locals.js";
+import { grantGroup, seedStoredTestToken } from "../permissions/test-locals.js";
 import {
   isPermission,
   leafMeta,
@@ -168,7 +168,12 @@ function existingBook() {
   db.insert(schema.userGrants)
     .values({ userId: 3, permission: "contacts.merge" })
     .run();
-  issueTestToken(db, 2, ["contacts.read", "contacts.merge"], "merge token");
+  seedStoredTestToken(
+    db,
+    2,
+    ["contacts.read", "contacts.merge"],
+    "merge token",
+  );
   db.insert(schema.oauthClients)
     .values({
       id: "client-1",

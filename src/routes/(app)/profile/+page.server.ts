@@ -43,6 +43,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
       enabled: settings.enabled,
       displayName: settings.displayName,
       linked,
+      permissionsManaged: !!account?.oidcAccessIssuer,
       canUnlink: linked && !!account && canUnlinkIdentity(settings, account),
       revision: settings.revision,
       canLink: settings.enabled && settings.internalEnabled && !managed && !!session && !session.oidcConfiguration,

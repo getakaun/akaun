@@ -44,6 +44,8 @@
 		createdAt: string;
 		disabled: boolean;
 		managed: boolean;
+		oidcLinked: boolean;
+		oidcPermissionManagement: boolean;
 		passwordAllowed: boolean;
 	};
 	type GroupRow = {
@@ -77,6 +79,8 @@
 
 	// Users tab
 	let editingUser = $state<Partial<UserRow> & { password?: string; groupIds?: number[] } | null>(null);
+  const savedOidcPermissions = $derived(userList.find((user) => user.id === editingUser?.id)?.oidcPermissionManagement ?? false);
+  const oidcControlsAccess = $derived(savedOidcPermissions || !!editingUser?.oidcPermissionManagement);
 	let editingUserExtraGrants = $state<LeafPermission[]>([]);
 	let userSheetOpen = $state(false);
 	let userTokens = $state<UserTokens | null>(null);
@@ -180,6 +184,7 @@
 		savingUser = true;
 		try {
 			const isNew = !editingUser.id;
+      const saveLocalPermissions = !oidcControlsAccess;
 			if (isNew) {
 				const res = await fetch('/api/users', {
 					method: 'POST',
@@ -215,6 +220,8 @@
         }
         const original = userList.find((user) => user.id === editingUser?.id);
         if (editingUser.disabled !== original?.disabled) patch.disabled = editingUser.disabled;
+        if (editingUser.oidcPermissionManagement !== original?.oidcPermissionManagement)
+          patch.oidcPermissionManagement = editingUser.oidcPermissionManagement;
         if (Object.keys(patch).length > 0) {
           const response = await fetch(`/api/users/${editingUser.id}`, {
             method: 'PATCH',
@@ -227,18 +234,20 @@
             return;
           }
         }
-				const groupsRes = await fetch(`/api/users/${editingUser.id}/groups`, {
-					method: 'PATCH',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ groupIds: editingUser.groupIds })
-				});
-				if (!groupsRes.ok) {
-					// The last superuser cannot leave: the sheet stays open to fix it.
-					const err = await groupsRes.json().catch(() => null);
-					toast.error(err?.error ?? 'Could not save the groups');
-					return;
-				}
-				await saveUserGrants(editingUser.id!);
+        if (saveLocalPermissions) {
+					const groupsRes = await fetch(`/api/users/${editingUser.id}/groups`, {
+						method: 'PATCH',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ groupIds: editingUser.groupIds })
+					});
+					if (!groupsRes.ok) {
+						// The last superuser cannot leave: the sheet stays open to fix it.
+						const err = await groupsRes.json().catch(() => null);
+						toast.error(err?.error ?? 'Could not save the groups');
+						return;
+					}
+					await saveUserGrants(editingUser.id!);
+        }
 				toast.success('User saved');
 			}
 			closeUserSheet();
@@ -613,6 +622,29 @@
                 {/if}
               {/if}
 
+              {#if !editingUser.managed && (editingUser.oidcLinked || savedOidcPermissions)}
+                <label class="flex items-center gap-2 text-sm">
+                  <input type="checkbox" bind:checked={editingUser.oidcPermissionManagement} disabled={savingUser} />
+                  Manage permissions through OIDC
+                </label>
+                <p class="field-hint">
+                  {#if savedOidcPermissions && !editingUser.oidcPermissionManagement}
+                    Saving restores the account’s saved Akaun group assignments and extra permissions.
+                  {:else}
+                    Mapped provider groups apply across Akaun after the next SSO sign-in. Local assignments are saved for switching back.
+                  {/if}
+                </p>
+              {/if}
+
+              {#if oidcControlsAccess}
+                <div class="detail-section-label">Group membership</div>
+                {#if savedOidcPermissions && (editingUser.groupIds ?? []).length > 0}
+                  <p class="field-hint">{editingUser.groups?.map((group) => group.name).join(', ')}</p>
+                {:else}
+                  <p class="field-hint">Group access will be set on the next successful SSO sign-in.</p>
+                {/if}
+              {:else}
+
 							<div class="detail-section-label">Group membership</div>
 							{#if (editingUser.groupIds ?? []).length === 0}
 								<div class="ax-warn-block">
@@ -655,6 +687,8 @@
 									inherited={editingInherited}
 								/>
 							{/if}
+
+              {/if}
 
 							{#if editingUser.id}
 								<div class="detail-section-label">Personal access tokens</div>

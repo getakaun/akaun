@@ -523,6 +523,7 @@ describe("refundable same-currency advances", () => {
       amountMinor: 30_000,
       companyName: "Example Manufacturing",
       method: "Bank transfer",
+      purpose: "Advance payment",
       quoteNumber: quote.quotationNumber,
       layoutKey: "classic",
       letterheadPath: "company/example.png",
@@ -659,6 +660,7 @@ describe("refundable same-currency advances", () => {
     );
     expect(text).toContain("Payment receipt");
     expect(text).toContain("Amount received");
+    expect(text).toContain("Advance payment");
     expect(text).toContain("300.00 MYR");
     expect(text).toContain("Page 1 of 1");
     expect(text).toContain("Example Manufacturing");

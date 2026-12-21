@@ -188,7 +188,7 @@ export function issuePaymentReceipt(
           reference:
             record.reference || record.recordNumber || String(record.id),
           purpose: advance
-            ? "Refundable customer advance"
+            ? "Advance payment"
             : record.description || "Customer payment",
           quoteNumber: quote?.number ?? null,
           invoiceNumbers,

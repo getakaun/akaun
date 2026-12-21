@@ -2,7 +2,11 @@ import { addDaysISO } from "$lib/local-date.js";
 import { eq } from "drizzle-orm";
 import { customerAdvanceEntries } from "../db/schema.js";
 import { LedgerRecordKind } from "$lib/enums.js";
-import { postAdvanceInTransaction, receiveAdvanceSchema } from "./customer-advances.js";
+import {
+  postAdvanceInTransaction,
+  receiveAdvanceSchema,
+  type AdvanceWriteRecord,
+} from "./customer-advances.js";
 import { withClosingRefusal } from "./closing-refusal.js";
 import { z } from "zod";
 import { DefaultAccountPurpose, StatementDirection } from "$lib/enums.js";
@@ -319,7 +323,7 @@ export function createAdvanceFromLine(
   ctx: AppContext,
   lineId: number,
   input: z.output<typeof advanceFromLineSchema>,
-) {
+): AppResult<AdvanceWriteRecord> {
   const denied = requirePermissions(ctx, [
     ...FROM_LINES_PERMISSIONS,
     ...(input.quoteId ? ["quotations.read"] as const : []),

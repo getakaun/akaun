@@ -184,7 +184,7 @@ export function readQuoteAdvanceTotals(
   return ok(quoteAdvanceTotals(ctx, quote));
 }
 
-type AdvanceWriteRecord = RecordView & { advanceWarning?: string };
+export type AdvanceWriteRecord = RecordView & { advanceWarning?: string };
 
 function checkQuoteAdvance(
   ctx: AppContext,

@@ -1,6 +1,6 @@
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { diffRecords, recordAudit } from "./audit.js";
-import { getSetting } from "./settings.js";
+import { getSetting, SETTING_KEYS } from "./settings.js";
 import { getAllProviders, type ProviderRow } from "./llmProviders.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -21,13 +21,15 @@ export type SettingsSection =
   | "general"
   | "company"
   | "pdf"
+  | "payment-schedules"
   | "numbering"
   | "intelligence";
 
-/** The Settings tab a key is changed on, by its prefix. */
+/** The Settings tab a key is changed on. */
 export function settingsSectionOf(key: string): SettingsSection {
   if (key.startsWith("reimbursements.")) return "ledger";
   if (key.startsWith("company.")) return "company";
+  if (key === SETTING_KEYS.paymentSchedulePresets) return "payment-schedules";
   if (key.startsWith("pdf.") || key.startsWith("documents.")) return "pdf";
   if (key.startsWith("documentNumbers.")) return "numbering";
   if (key.startsWith("autoImport.")) return "intelligence";

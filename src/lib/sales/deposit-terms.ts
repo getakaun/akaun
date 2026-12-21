@@ -20,6 +20,14 @@ export type PaymentSchedule = {
   balanceDueDate: string | null;
 };
 
+export type PaymentSchedulePreset = {
+  id: string;
+  name: string;
+  milestones: AdvanceMilestone[];
+  /** The currency of fixed amounts. A percentage-only preset has no currency. */
+  currency: string | null;
+};
+
 /** Keep reading the single-deposit shape written by earlier versions. */
 export type DepositTerms =
   | PaymentSchedule

@@ -37,6 +37,16 @@ export const salesRateSchema = z
   .finite()
   .positive("The exchange rate must be more than zero.");
 
+export const advanceAmountShape = {
+  kind: z.enum(["percent", "fixed"]),
+  value: z.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
+};
+
+export const advanceMilestoneShape = {
+  ...advanceAmountShape,
+  label: z.string().trim().min(1, "Name each advance milestone.").max(120),
+};
+
 export type SalesLineInput = z.infer<typeof salesLineSchema>;
 
 /**

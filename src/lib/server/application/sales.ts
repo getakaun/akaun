@@ -16,7 +16,12 @@ import {
 } from "$lib/enums.js";
 import { isQuotationSealed, SEALED_SALES_FIELDS } from "$lib/sales/status.js";
 import { canEditQuotation } from "../locking.js";
-import { salesLinesSchema, salesRateSchema } from "../sales/schema.js";
+import {
+  advanceAmountShape,
+  advanceMilestoneShape,
+  salesLinesSchema,
+  salesRateSchema,
+} from "../sales/schema.js";
 import { getInvoice } from "../queries/invoices.js";
 import { getQuotation } from "../queries/quotations.js";
 import { getAccount } from "../queries/accounts.js";
@@ -77,10 +82,6 @@ export const createInvoiceShape = {
   ...documentShape,
   dueDate: isoDate.nullable().optional(),
 };
-const advanceAmountShape = {
-  kind: z.enum(["percent", "fixed"]),
-  value: positiveId.max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
-};
 const milestoneDueSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("acceptance") }),
   z.object({ kind: z.literal("date"), date: isoDate }),
@@ -97,8 +98,7 @@ export const createQuotationShape = {
           milestones: z
             .array(
               z.object({
-                ...advanceAmountShape,
-                label: z.string().trim().min(1).max(120),
+                ...advanceMilestoneShape,
                 due: milestoneDueSchema,
               }),
             )

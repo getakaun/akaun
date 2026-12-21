@@ -15,6 +15,7 @@ import { accountDefaultId } from "../services/account-defaults.js";
 import { customerAdvances } from "../queries/customer-advances.js";
 import { getInvoice } from "../queries/invoices.js";
 import { getRecord } from "../queries/ledger.js";
+import { getQuotation } from "../queries/quotations.js";
 import {
   accountTotalsUpTo,
   balanceSheetReport,
@@ -25,6 +26,10 @@ import { outstandingAgeing } from "../queries/settlements.js";
 import { salesPdfData } from "../pdf/sales-pdf.js";
 import { renderPaymentReceipt } from "../pdf/payment-receipt.js";
 import { SETTING_KEYS, setSetting } from "../settings.js";
+import {
+  changePaymentSchedulePreset,
+  paymentSchedulePresets,
+} from "../sales/payment-schedule-presets.js";
 import { undoSettlement } from "../services/settlements.js";
 import { getPaymentReceipt, issuePaymentReceipt } from "./payment-receipts.js";
 import { createAdvanceFromLine, setMovementMatches } from "./reconciliation.js";
@@ -172,6 +177,91 @@ describe("quotation payment milestones", () => {
     companyRegistrationNo: "",
   };
 
+  it("copies a named preset into a quotation and preserves the quote through preset changes", () => {
+    expect(paymentSchedulePresets(db)).toEqual([]);
+    const saved = changePaymentSchedulePreset(db, 1, {
+      kind: "save",
+      id: "",
+      name: " 30 / 30 / 40 ",
+      milestones: schedule.milestones,
+    });
+    if (!saved.ok) throw new Error(saved.error);
+    const [preset] = paymentSchedulePresets(db);
+    expect(preset).toEqual({
+      id: saved.id,
+      name: "30 / 30 / 40",
+      milestones: schedule.milestones,
+      currency: null,
+    });
+    const quote = value(
+      createQuotation(ctx, {
+        ...draftFields,
+        contactId: customer,
+        depositTerms: {
+          milestones: preset.milestones,
+          balanceDueDate: saleDate,
+        },
+      }),
+    ).quotation;
+
+    const fixed = { ...preset.milestones[1], kind: "fixed", value: 20_000 };
+    expect(
+      changePaymentSchedulePreset(db, 1, {
+        kind: "save",
+        id: saved.id,
+        name: "Percentage and fixed",
+        milestones: [preset.milestones[0], fixed],
+      }),
+    ).toMatchObject({ ok: true, id: saved.id });
+    expect(paymentSchedulePresets(db)).toMatchObject([
+      { currency: "MYR", milestones: [preset.milestones[0], fixed] },
+    ]);
+    expect(
+      changePaymentSchedulePreset(db, 1, { kind: "remove", id: saved.id }).ok,
+    ).toBe(true);
+    expect(paymentSchedulePresets(db)).toEqual([]);
+    expect(getQuotation(db, quote.id)?.depositTerms).toEqual({
+      milestones: schedule.milestones,
+      balanceDueDate: saleDate,
+    });
+  });
+
+  it("validates preset names, percentages and reusable due terms", () => {
+    const input = {
+      kind: "save",
+      id: "",
+      name: "Production",
+      milestones: schedule.milestones,
+    } as const;
+    expect(changePaymentSchedulePreset(db, 1, input).ok).toBe(true);
+    expect(
+      changePaymentSchedulePreset(db, 1, { ...input, name: "production" }),
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(
+      changePaymentSchedulePreset(db, 1, {
+        ...input,
+        name: "Overscheduled",
+        milestones: [
+          schedule.milestones[0],
+          { ...schedule.milestones[1], value: 8_000 },
+        ],
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: "Milestone percentages cannot add up to more than 100%.",
+    });
+    expect(
+      changePaymentSchedulePreset(db, 1, {
+        ...input,
+        name: "Dated",
+        milestones: [
+          { ...schedule.milestones[0], due: { kind: "date", date: saleDate } },
+        ],
+      }),
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(paymentSchedulePresets(db)).toHaveLength(1);
+  });
+
   it("saves, prints and revises a 30/30/40 schedule without posting expected payments", () => {
     const draft = value(
       createQuotation(ctx, { ...draftFields, contactId: customer }),
@@ -313,6 +403,70 @@ describe("quotation payment milestones", () => {
 });
 
 describe("refundable same-currency advances", () => {
+  it("accepts advances for separate quotations while still checking for possible duplicates", () => {
+    function acceptedQuote() {
+      const { quotation } = value(
+        createQuotation(ctx, {
+          issueDate: depositDate,
+          contactId: customer,
+          currency: "MYR",
+          lines: [
+            {
+              description: "Manufacturing order",
+              quantity: 1,
+              unitPrice: 1000,
+            },
+          ],
+        }),
+      );
+      value(setQuotationStatus(ctx, quotation.id, "accepted"));
+      return quotation.id;
+    }
+
+    const firstQuote = acceptedQuote();
+    const secondQuote = acceptedQuote();
+    const first = receive(firstQuote);
+    const input = {
+      kind: "receipt",
+      contactId: customer,
+      bankAccountId: bank,
+      quoteId: secondQuote,
+      date: depositDate,
+      amountMinor: 30_000,
+      reference: "TRANSFER-SECOND",
+      requestId: "second-quote",
+    } as const;
+    const second = value(runAdvanceAction(ctx, input));
+    expect(second.id).not.toBe(first.id);
+    expect(value(runAdvanceAction(ctx, input)).id).toBe(second.id);
+    expect(
+      runAdvanceAction(ctx, { ...input, requestId: "same-quote" }),
+    ).toMatchObject({ ok: false, code: "CONFLICT" });
+    expect(
+      runAdvanceAction(ctx, {
+        ...input,
+        requestId: "no-quote",
+        quoteId: undefined,
+      }),
+    ).toMatchObject({ ok: false, code: "CONFLICT" });
+
+    value(
+      runAdvanceAction(ctx, {
+        ...input,
+        requestId: "unlinked",
+        quoteId: undefined,
+        amountMinor: 25_000,
+      }),
+    );
+    expect(
+      runAdvanceAction(ctx, {
+        ...input,
+        requestId: "linked",
+        amountMinor: 25_000,
+      }),
+    ).toMatchObject({ ok: false, code: "CONFLICT" });
+  });
+
   it("keeps cash, liability, receivable, revenue and the official receipt in step", async () => {
     const quote = value(
       createQuotation(ctx, {

@@ -207,10 +207,16 @@ export function postAdvanceInTransaction(
     if (
       !input.confirmNew &&
       listMovementCandidates(db, [input.bankAccountId], date, date).some(
-        (candidate) =>
-          candidate.kind === LedgerRecordKind.Payment &&
-          candidate.amountMinor === amountMinor &&
-          getRecord(db, candidate.recordId)?.contactId === contactId,
+        (candidate) => {
+          if (
+            candidate.kind !== LedgerRecordKind.Payment ||
+            candidate.amountMinor !== amountMinor ||
+            getRecord(db, candidate.recordId)?.contactId !== contactId
+          ) return false;
+          if (quoteId === null) return true;
+          const existingQuoteId = advanceEntry(db, candidate.recordId)?.quoteId ?? null;
+          return existingQuoteId === null || existingQuoteId === quoteId;
+        },
       )
     )
       throw new Rollback(

@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
+	import type { PaymentSchedulePreset } from '$lib/sales/deposit-terms.js';
 	import SalesDocForm from './SalesDocForm.svelte';
 	import { SALES_DOC_KINDS, type SalesDoc, type SalesDocKind } from './sales-doc-kinds.js';
 
@@ -10,8 +11,10 @@
 		kind,
 		// From the settings: days from the issue date to the due or expiry date
 		// a new document starts with (null: none).
-		defaultDays
-	}: { kind: K; defaultDays: number | null } = $props();
+		defaultDays,
+		presets,
+		canManagePresets
+	}: { kind: K; defaultDays: number | null; presets?: PaymentSchedulePreset[]; canManagePresets?: boolean } = $props();
 
 	const cfg = $derived(SALES_DOC_KINDS[kind]);
 	const noun = $derived(cfg.noun.toLowerCase());
@@ -56,7 +59,7 @@
 	{/snippet}
 
 	{#snippet main()}
-		<SalesDocForm bind:this={formRef} bind:dirty bind:saving bind:error {kind} doc={null} {defaultDays} />
+		<SalesDocForm bind:this={formRef} bind:dirty bind:saving bind:error {kind} doc={null} {defaultDays} {presets} {canManagePresets} />
 	{/snippet}
 </DetailPage>
 

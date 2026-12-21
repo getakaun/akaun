@@ -7,6 +7,8 @@ import { removeQuotation } from '$lib/server/services/quotations.js';
 import { fail, redirect } from '@sveltejs/kit';
 import { can } from '$lib/server/permissions.js';
 import { documentDefaults } from '$lib/server/sales/defaults.js';
+import { paymentSchedulePresets } from '$lib/server/sales/payment-schedule-presets.js';
+import { isQuotationSealed } from '$lib/sales/status.js';
 
 export function loadQuotationsPage(locals: App.Locals) {
 	if (!can(locals, 'quotations.read')) throw redirect(302, '/dashboard');
@@ -29,7 +31,11 @@ export function loadQuotationNew(locals: App.Locals) {
 	if (!can(locals, 'quotations.create')) throw redirect(302, '/quotations');
 	// Days from the issue date to the expiry date a new quotation starts with;
 	// null when the setting is empty (no expiry).
-	return { defaultDays: documentDefaults(db).quotationValidDays };
+	return {
+		defaultDays: documentDefaults(db).quotationValidDays,
+		presets: paymentSchedulePresets(db),
+		canManagePresets: can(locals, 'settings.manage')
+	};
 }
 
 /**
@@ -43,14 +49,17 @@ export function loadQuotationDetail(locals: App.Locals, id: number) {
 
 	const quotation = getQuotation(db, id);
 	if (!quotation) throw redirect(302, '/quotations');
+	const canChange = can(locals, 'quotations.update');
 
 	return {
 		quotation,
+		presets: canChange && !isQuotationSealed(quotation) ? paymentSchedulePresets(db) : [],
+		canManagePresets: can(locals, 'settings.manage'),
 		advances: can(locals, 'records.read') ? customerAdvances(db, { quoteId: id }) : null,
 		bookCurrency: mainCurrencyCode(db),
 		advanceLinked: hasLinkedAdvance(db, id),
 		perms: {
-			change: can(locals, 'quotations.update'),
+			change: canChange,
 			recordAdvance: can(locals, 'records.create'),
 			delete: can(locals, 'quotations.delete'),
 			// Converting makes an invoice from this quotation — the same pair the

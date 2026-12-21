@@ -5,4 +5,4 @@
 	let { data }: { data: PageData } = $props();
 </script>
 
-<SalesDocCreate kind="quotation" defaultDays={data.defaultDays} />
+<SalesDocCreate kind="quotation" defaultDays={data.defaultDays} presets={data.presets} canManagePresets={data.canManagePresets} />

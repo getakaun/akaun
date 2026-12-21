@@ -305,6 +305,8 @@
 				bind:error={saveError}
 				kind="quotation"
 				doc={quotation}
+				presets={data.presets}
+				canManagePresets={data.canManagePresets}
 			/>
 		{:else}
 			<SalesDocLines kind="quotation" doc={quotation} />

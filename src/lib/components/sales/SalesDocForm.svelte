@@ -8,7 +8,7 @@
 	import { mainCurrency } from '$lib/currency-state.svelte.js';
 	import { CURRENCIES } from '$lib/currency.js';
 	import { toMinor } from '$lib/money-input.js';
-	import { scheduleAmounts } from '$lib/sales/deposit-terms.js';
+	import { scheduleAmounts, type PaymentSchedulePreset } from '$lib/sales/deposit-terms.js';
 	import DepositScheduleEditor from './DepositScheduleEditor.svelte';
 	import { depositScheduleDraft, draftPaymentSchedule } from './deposit-schedule-draft.js';
 	import { EntityType } from '$lib/enums.js';
@@ -46,6 +46,8 @@
 		// Days from the issue date a new document's second date starts at; null
 		// leaves it empty. Ignored when editing (`doc` set).
 		defaultDays = null,
+		presets = [],
+		canManagePresets = false,
 		// Write-only out-parameters: the frame around this form reads them to
 		// decide whether to show a save bar and what to put on it.
 		// eslint-disable-next-line no-useless-assignment
@@ -59,6 +61,8 @@
 		kind: K;
 		doc?: SalesDoc<K> | null;
 		defaultDays?: number | null;
+		presets?: PaymentSchedulePreset[];
+		canManagePresets?: boolean;
 		dirty?: boolean;
 		saving?: boolean;
 		error?: string;
@@ -429,6 +433,8 @@
 
 {#if kind === 'quotation' && !sealed}
 	<DepositScheduleEditor bind:draft={depositDraft} {issueDate} {currency} totalMinor={quoteTotalMinor}
+		presets={presets.filter((preset) => preset.currency === null || preset.currency === currency)}
+		{canManagePresets}
 		enabled={currency === mainCurrency()} />
 {/if}
 <section class="detail-card">

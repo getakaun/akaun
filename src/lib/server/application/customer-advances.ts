@@ -460,7 +460,7 @@ export function postAdvanceInTransaction(
     : saved;
 }
 
-export function runAdvanceAction(ctx: AppContext, input: AdvanceAction) {
+export function runAdvanceAction(ctx: AppContext, input: AdvanceAction): AppResult<AdvanceWriteRecord> {
   if (input.kind === "link") {
     const denied = requirePermissions(ctx, [
       "records.read",

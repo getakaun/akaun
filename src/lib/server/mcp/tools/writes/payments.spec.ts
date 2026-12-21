@@ -4,11 +4,19 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { eq } from "drizzle-orm";
+import { extractText, getDocumentProxy } from "unpdf";
 import { buildEvalBook, type EvalBook } from "../../__fixtures__/eval-book.js";
 import { createServerV2 } from "../../registry.js";
 import { patLocals } from "../../../tokens/pat.js";
 import { issueTestToken, localsFor } from "../../../permissions/test-locals.js";
 import { createRecord } from "../../../application/records.js";
+import { setQuotationStatus } from "../../../application/sales.js";
+import { getPaymentReceipt } from "../../../application/payment-receipts.js";
+import { mainCurrencyCode } from "../../../currency/form.js";
+import { users } from "../../../db/schema.js";
+import { createQuotation } from "../../../queries/quotations.js";
+import { downloadMcpFile } from "../../file-links.js";
 import { preparePaymentCorrection } from "../../../application/payment-corrections.js";
 import {
   resolveOpenItem,
@@ -49,6 +57,7 @@ async function open(permissions?: string[]) {
     db: book.db,
     store: book.store,
     storageRoot: book.storageRoot,
+    requestOrigin: "https://akaun.example.test",
     locals,
     tools: { reads: [], writes: [...paymentsWriteTools, ...bankWriteTools] },
   });
@@ -135,6 +144,129 @@ describe("record_payments and change_allocations", () => {
       }
       expect(mine[0].annotations?.destructiveHint).toBe(false);
       expect(mine[1].annotations?.destructiveHint).toBe(true);
+    },
+    SLOW,
+  );
+
+  it(
+    "records advances with the quotation warning and issues one downloadable official receipt",
+    async () => {
+      const { book, call, owner } = await open();
+      const contact = book.manifest.contacts.majuJaya;
+      const currency = mainCurrencyCode(book.db);
+      const quote = createQuotation(book.db, book.ownerId, {
+        contactId: contact,
+        currency,
+        issueDate: TODAY,
+        depositTerms: { kind: "percent", value: 3_000, balanceDueDate: null },
+        lines: [{ description: "Order", quantity: 1, unitPrice: 1000 }],
+      });
+      expect(setQuotationStatus(owner, quote.id, "accepted").ok).toBe(true);
+      const payment = {
+        contact,
+        account: book.manifest.accounts.bank,
+        quotation_id: quote.id,
+        date: TODAY,
+        amount: "350.00",
+        request_id: "mcp-advance-first",
+      };
+      const before = count(book, "ledger_records");
+      const preview = await call("akaun_record_payments", {
+        advance: [payment],
+        dry_run: true,
+      });
+      expect(preview.body).toMatchObject({
+        saved: false,
+        items: [{ warning: expect.stringContaining("scheduled advance") }],
+      });
+      expect(count(book, "ledger_records")).toBe(before);
+      const first = await call("akaun_record_payments", { advance: [payment] });
+      expect(first.body).toMatchObject({
+        saved: true,
+        items: [{ payment: { amount: "350.00" } }],
+      });
+
+      const over = {
+        ...payment,
+        amount: "660.00",
+        request_id: "mcp-advance-over",
+      };
+      const refused = await call("akaun_record_payments", { advance: [over] });
+      expect(refused.body.error.items[0].error).toMatchObject({
+        code: "CONFLICT",
+        path: "advance[0].confirm_quote_overage",
+      });
+      expect(count(book, "ledger_records")).toBe(before + 1);
+      const accepted = await call("akaun_record_payments", {
+        advance: [{ ...over, confirm_quote_overage: true }],
+      });
+      expect(accepted.body.items[0]).toMatchObject({
+        payment: { amount: "660.00" },
+        warning: expect.stringContaining("scheduled advance"),
+      });
+      const { id, no, v } = accepted.body.items[0].payment;
+
+      const stale = await call("akaun_record_payments", {
+        issue_receipt: [{ payment: no, expected_version: "stale" }],
+      });
+      expect(stale.body.error.items[0].error).toMatchObject({
+        code: "CONFLICT",
+        current_version: v,
+      });
+      expect(getPaymentReceipt(book.db, id)).toBeUndefined();
+      const issue = {
+        issue_receipt: [
+          { payment: no, expected_version: v, method: "Bank transfer" },
+        ],
+        idempotency_key: "mcp-advance-receipt",
+      };
+      const dry = await call("akaun_record_payments", {
+        ...issue,
+        dry_run: true,
+      });
+      expect(dry.body).toMatchObject({
+        saved: false,
+        items: [{ receipt: { record_id: id } }],
+      });
+      expect(dry.body.items[0].receipt.download_url).toBeUndefined();
+      expect(getPaymentReceipt(book.db, id)).toBeUndefined();
+      const saved = await call("akaun_record_payments", issue);
+      expect(saved.body.saved).toBe(true);
+      const receipt = saved.body.items[0].receipt;
+      expect(receipt.number).toBe(
+        getPaymentReceipt(book.db, id)?.receiptNumber,
+      );
+      const download = (link: string) =>
+        downloadMcpFile(
+          book.db,
+          book.store,
+          new URL(link).pathname.split("/").at(-1)!,
+          new Request(link),
+          book.storageRoot,
+        );
+      const pdf = await download(receipt.download_url);
+      expect(pdf.status).toBe(200);
+      expect(pdf.headers.get("Content-Type")).toBe("application/pdf");
+      const document = await getDocumentProxy(
+        new Uint8Array(await pdf.arrayBuffer()),
+      );
+      const { text } = await extractText(document, { mergePages: true });
+      expect(text).toContain(receipt.number);
+      expect(text).toContain("Advance payment");
+      expect(text).toContain(`660.00 ${currency}`);
+      expect((await download(receipt.download_url)).status).toBe(410);
+
+      const replay = await call("akaun_record_payments", issue);
+      expect(replay.body.replayed).toBe(true);
+      const fresh = replay.body.items[0].receipt;
+      expect(fresh.number).toBe(receipt.number);
+      expect(fresh.download_url).not.toBe(receipt.download_url);
+      const agent = eq(users.id, book.agentUserId);
+      book.db.update(users).set({ disabled: true }).where(agent).run();
+      expect((await download(fresh.download_url)).status).toBe(403);
+      book.db.update(users).set({ disabled: false }).where(agent).run();
+      expect((await download(fresh.download_url)).status).toBe(200);
+      expect(count(book, "payment_receipts")).toBe(1);
     },
     SLOW,
   );
@@ -747,6 +879,13 @@ describe("record_payments and change_allocations", () => {
 
       // Create-only: refused, with no figure the caller did not send.
       const createOnly = await open(["records.create"]);
+      const noReceipt = await createOnly.call("akaun_record_payments", {
+        issue_receipt: [{ payment: 1, expected_version: "fixture" }],
+      });
+      expect(noReceipt.body.error).toMatchObject({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("records.read"),
+      });
       const owed = owedOn(createOnly.book, createOnly.owner);
       const hidden = await createOnly.call(
         "akaun_record_payments",

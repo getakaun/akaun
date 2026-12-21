@@ -15,6 +15,10 @@ import { can, resolveAccess } from "../permissions.js";
 import { permissionForKind } from "../ledger/record-permissions.js";
 import { getAttachment, getRecord } from "../queries/ledger.js";
 import { getStatement } from "../queries/reconciliation.js";
+import {
+  issuedPaymentReceiptPdf,
+  receiptPdfResponse,
+} from "../pdf/payment-receipt.js";
 import { storedFileResponse } from "../stored-file-response.js";
 import { createLogger } from "../logger.js";
 import { hit } from "../rate-limit.js";
@@ -46,8 +50,7 @@ const commonClaims = {
   exp: z.number().int().positive(),
   jti: z.uuid(),
 };
-// Keep existing attachment tokens valid; strict alternatives prevent a token
-// from naming both an attachment and a statement.
+// Keep existing tokens valid and require exactly one download target.
 const claimsSchema = z.union([
   z
     .object({
@@ -60,6 +63,12 @@ const claimsSchema = z.union([
     .object({
       ...commonClaims,
       statementId: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      ...commonClaims,
+      paymentReceiptRecordId: z.number().int().positive(),
     })
     .strict(),
 ]);
@@ -107,9 +116,20 @@ export function issueStatementFileLink(
   return issueLink(userId, { statementId }, requestOrigin);
 }
 
+export function issuePaymentReceiptLink(
+  userId: number,
+  recordId: number,
+  requestOrigin?: string,
+) {
+  return issueLink(userId, { paymentReceiptRecordId: recordId }, requestOrigin);
+}
+
 function issueLink(
   userId: number,
-  target: { recordId: number; attachmentId: number } | { statementId: number },
+  target:
+    | { recordId: number; attachmentId: number }
+    | { statementId: number }
+    | { paymentReceiptRecordId: number },
   requestOrigin?: string,
 ) {
   const exp = Math.floor(Date.now() / 1000) + fileLinkConfig().ttl;
@@ -151,6 +171,7 @@ export async function downloadMcpFile(
   store: BlobStore,
   token: string,
   request: Request,
+  storageRoot?: string,
 ): Promise<Response> {
   const headers = {
     "Cache-Control": "no-store",
@@ -169,7 +190,9 @@ export async function downloadMcpFile(
     const target =
       "statementId" in claims
         ? { statementId: claims.statementId }
-        : { recordId: claims.recordId, attachmentId: claims.attachmentId };
+        : "paymentReceiptRecordId" in claims
+          ? { paymentReceiptRecordId: claims.paymentReceiptRecordId }
+          : { recordId: claims.recordId, attachmentId: claims.attachmentId };
     const outcome = (result: string) =>
       log.info({ userId, ...target, outcome: result }, "MCP file download");
     if (exp <= Math.floor(Date.now() / 1000)) {
@@ -192,9 +215,25 @@ export async function downloadMcpFile(
       return refused(403);
     }
     const locals = { user, ...resolveAccess(db, userId) };
-    let filename: string;
-    let displayName: string;
-    if ("statementId" in claims) {
+    let file:
+      | { storedPath: string; displayName: string }
+      | NonNullable<Awaited<ReturnType<typeof issuedPaymentReceiptPdf>>>;
+    if ("paymentReceiptRecordId" in claims) {
+      if (!can(locals, "records.read")) {
+        outcome("forbidden");
+        return refused(403);
+      }
+      const receipt = await issuedPaymentReceiptPdf(
+        db,
+        claims.paymentReceiptRecordId,
+        storageRoot,
+      );
+      if (!receipt) {
+        outcome("missing");
+        return refused(404);
+      }
+      file = receipt;
+    } else if ("statementId" in claims) {
       if (!can(locals, "reconciliation.read")) {
         outcome("forbidden");
         return refused(403);
@@ -204,8 +243,10 @@ export async function downloadMcpFile(
         outcome("missing");
         return refused(404);
       }
-      filename = statement.storedFilePath;
-      displayName = statement.originalFilename;
+      file = {
+        storedPath: statement.storedFilePath,
+        displayName: statement.originalFilename,
+      };
     } else {
       const record = getRecord(db, claims.recordId);
       if (!record) {
@@ -221,15 +262,20 @@ export async function downloadMcpFile(
         outcome("missing");
         return refused(404);
       }
-      filename = attachment.filename;
-      displayName = attachment.displayName;
+      file = {
+        storedPath: attachment.filename,
+        displayName: attachment.displayName,
+      };
     }
-    const stat = await store.stat(filename);
+    const size =
+      "pdf" in file
+        ? file.pdf.length
+        : (await store.stat(file.storedPath))?.size;
     if (exp <= Math.floor(Date.now() / 1000)) {
       outcome("expired");
       return refused(410);
     }
-    if (!stat || stat.size > MAX_FILE_BYTES) {
+    if (size === undefined || size > MAX_FILE_BYTES) {
       outcome("missing");
       return refused(404);
     }
@@ -248,13 +294,16 @@ export async function downloadMcpFile(
       outcome("used");
       return refused(410);
     }
-    const response = await storedFileResponse(
-      store,
-      request,
-      filename,
-      displayName,
-      { download: true },
-    );
+    const response =
+      "pdf" in file
+        ? receiptPdfResponse(file, true)
+        : await storedFileResponse(
+            store,
+            request,
+            file.storedPath,
+            file.displayName,
+            { download: true },
+          );
     for (const [key, value] of Object.entries(headers))
       response.headers.set(key, value);
     outcome(response.status === 200 ? "ok" : "missing");

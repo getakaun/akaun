@@ -22,6 +22,7 @@ import { recordAudit } from "../audit.js";
 import { actor, requirePermissions, type AppContext } from "./context.js";
 import { advanceTransaction } from "./customer-advances.js";
 import { fail, Rollback } from "./result.js";
+import { checkVersion, recordVersion } from "./version.js";
 
 export function getPaymentReceipt(db: LedgerDb, recordId: number) {
   return db
@@ -80,6 +81,7 @@ export function issuePaymentReceipt(
   ctx: AppContext,
   recordId: number,
   method?: string,
+  expectedVersion?: string,
 ) {
   const denied = requirePermissions(ctx, ["records.read", "records.create"]);
   if (denied) return denied;
@@ -98,6 +100,10 @@ export function issuePaymentReceipt(
       throw new Rollback(
         fail("REFUSED", "Choose a posted incoming payment for one customer."),
       );
+    if (expectedVersion !== undefined) {
+      const stale = checkVersion(recordVersion(db, recordId), expectedVersion);
+      if (stale) throw new Rollback(stale);
+    }
 
     const customer = db
       .select({ name: contacts.legalName })

@@ -58,6 +58,7 @@ import {
   UNMATCH_BANK_LINES,
 } from "../../requirements/index.js";
 import {
+  advancePaymentFailure,
   batchCall,
   batchControls,
   batchReply,
@@ -382,17 +383,8 @@ function runFromLines(
       confirmNew: plan.advance.confirm_new ?? false,
       confirmQuoteOverage: plan.advance.confirm_quote_overage,
     });
-    if (!created.ok) {
-      if (created.issues?.some((issue) => issue.path[0] === "confirmQuoteOverage")) {
-        const confirmation: ItemFailure = {
-          ...created,
-          path: `${plan.path}.customer_advance.confirm_quote_overage`,
-          fix: "Ask the user to confirm the overage. Then retry with confirm_quote_overage: true.",
-        };
-        return confirmation;
-      }
-      return created;
-    }
+    if (!created.ok)
+      return advancePaymentFailure(created, `${plan.path}.customer_advance`);
     const record = created.value;
     return ok({
       record: {

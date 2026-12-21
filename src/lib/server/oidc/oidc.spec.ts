@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
+import { hash } from "argon2";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,13 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { Cookies } from "@sveltejs/kit";
 import * as schema from "../db/schema.js";
 import { createSession, getSessionUser, SESSION_MAX_AGE } from "../auth.js";
-import { findIdentity, receiveLogout, signIn } from "./accounts.js";
+import {
+  findIdentity,
+  linkIdentity,
+  receiveLogout,
+  signIn,
+  unlinkIdentity,
+} from "./accounts.js";
 import {
   beginBrowserFlow,
   completeBrowserFlow,
@@ -421,6 +428,119 @@ describe("OpenFarm OIDC behavior", () => {
           .where(eq(schema.sessions.id, session))
           .get()?.expiresAt,
       ).toBe(new Date(createdAt.getTime() + SESSION_MAX_AGE).toISOString());
+    } finally {
+      close();
+    }
+  });
+
+  it("unlinks a manual identity after password verification and revokes only the affected SSO sessions", async () => {
+    const { db, close, local } = fixture();
+    const password = "fixture-local-password";
+    try {
+      db.update(schema.users)
+        .set({ passwordHash: await hash(password) })
+        .where(eq(schema.users.id, 2))
+        .run();
+      const { identity, revision } = readAuthentication(db);
+      linkIdentity(db, readAuthentication(db), local, "manual-subject");
+      db.insert(schema.oidcIdentities)
+        .values({
+          issuer: "https://other-provider.example.test",
+          subject: "manual-subject",
+          userId: 2,
+        })
+        .run();
+      const sso = createSession(db, 2, {
+        oidcConfiguration: identity,
+        oidcSubject: "manual-subject",
+        oidcSid: null,
+      });
+      const other = createSession(db, 1, {
+        oidcConfiguration: identity,
+        oidcSubject: "other-subject",
+        oidcSid: null,
+      });
+      const input = { userId: 2, sessionId: sso, revision, password };
+
+      await expect(
+        unlinkIdentity(db, { ...input, password: "wrong-password" }),
+      ).rejects.toThrow("incorrect");
+      expect(findIdentity(db, issuer, 2)).toEqual({ userId: 2 });
+      expect(getSessionUser(db, sso)?.id).toBe(2);
+
+      const replacement = await unlinkIdentity(db, input);
+      expect(findIdentity(db, issuer, 2)).toBeUndefined();
+      expect(
+        findIdentity(db, "https://other-provider.example.test", 2),
+      ).toEqual({ userId: 2 });
+      expect(getSessionUser(db, sso)).toBeNull();
+      expect(getSessionUser(db, replacement!)?.id).toBe(2);
+      expect(getSessionUser(db, local)?.id).toBe(2);
+      expect(getSessionUser(db, other)?.id).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps links for JIT accounts and accounts required to sign in through OIDC", async () => {
+    const { db, close, administrator, local, settings, env } = fixture();
+    const password = "fixture-local-password";
+    try {
+      const initial = readAuthentication(db);
+      linkIdentity(db, initial, local, "manual-subject");
+      const manual = createSession(db, 2, {
+        oidcConfiguration: initial.identity,
+        oidcSubject: "manual-subject",
+        oidcSid: null,
+      });
+      const managed = db.transaction((tx) =>
+        signIn(tx, initial, "jit-subject", null, claims, Date.now()),
+      );
+      const managedId = getSessionUser(db, managed)!.id;
+      const passwordHash = await hash(password);
+      db.update(schema.users)
+        .set({ passwordHash })
+        .where(eq(schema.users.id, managedId))
+        .run();
+      db.update(schema.users)
+        .set({ passwordHash })
+        .where(eq(schema.users.id, 2))
+        .run();
+
+      await expect(
+        unlinkIdentity(db, {
+          userId: managedId,
+          sessionId: managed,
+          revision: initial.revision,
+          password,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(findIdentity(db, issuer, managedId)).toEqual({
+        userId: managedId,
+      });
+
+      saveAuthentication(
+        db,
+        {
+          ...settings,
+          internalAuthenticationEnabled: false,
+          recoveryUserIds: [1],
+        },
+        initial.revision,
+        "",
+        1,
+        administrator,
+        env,
+      );
+      await expect(
+        unlinkIdentity(db, {
+          userId: 2,
+          sessionId: manual,
+          revision: readAuthentication(db).revision,
+          password,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(findIdentity(db, issuer, 2)).toEqual({ userId: 2 });
     } finally {
       close();
     }

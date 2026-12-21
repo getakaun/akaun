@@ -9,7 +9,8 @@ import { oauth } from '$lib/server/oauth/runtime.js';
 import { revokeUserGrants } from '$lib/server/oauth/service.js';
 import { auditUser, userAuditSnapshot } from '$lib/server/admin/access.js';
 import { allowsPassword, readAuthentication } from '$lib/server/oidc/settings.js';
-import { findIdentity } from '$lib/server/oidc/accounts.js';
+import { canUnlinkIdentity, findIdentity, unlinkIdentity, UnlinkIdentityError } from '$lib/server/oidc/accounts.js';
+import { setSessionCookie } from '$lib/server/auth.js';
 import { beginBrowserFlow } from '$lib/server/oidc/browser.js';
 import { hit } from '$lib/server/rate-limit.js';
 import { MAX_MOBILE_NAV_ITEMS } from '$lib/nav-config.js';
@@ -28,11 +29,12 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 		.filter((item) => canAll(locals, [item.permission, ...(item.requires ?? [])]))
 		.map((item) => ({ id: item.id, label: item.label, showOnMobile: item.showOnMobile }));
 
-  const account = db.select({ managed: users.oidcManagedBy }).from(users).where(eq(users.id, userId)).get();
+  const account = db.select().from(users).where(eq(users.id, userId)).get();
   const settings = readAuthentication(db);
   const sessionId = cookies.get('session');
   const session = sessionId ? db.select().from(sessions).where(eq(sessions.id, sessionId)).get() : null;
-  const managed = !!account?.managed;
+  const managed = !!account?.oidcManagedBy;
+  const linked = !!findIdentity(db, settings.stored.authority, userId);
 
 	return {
     managed,
@@ -40,7 +42,9 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
     sso: {
       enabled: settings.enabled,
       displayName: settings.displayName,
-      linked: settings.enabled && !!findIdentity(db, settings.stored.authority, userId),
+      linked,
+      canUnlink: linked && !!account && canUnlinkIdentity(settings, account),
+      revision: settings.revision,
       canLink: settings.enabled && settings.internalEnabled && !managed && !!session && !session.oidcConfiguration,
       result: url.searchParams.get('sso'),
     },
@@ -69,6 +73,25 @@ export const actions: Actions = {
     }
     if (!target) return { action: 'link', passwordRequired: true };
     redirect(303, target);
+  },
+  unlinkSso: async ({ locals, cookies, request, url }) => {
+    const sessionId = cookies.get('session');
+    if (!sessionId || !locals.user) return fail(401, { action: 'unlink', error: 'Sign in again.' });
+    const data = await request.formData();
+    try {
+      const replacement = await unlinkIdentity(db, {
+        userId: locals.user.id,
+        sessionId,
+        revision: String(data.get('revision') ?? ''),
+        password: String(data.get('password') ?? '')
+      });
+      if (replacement)
+        setSessionCookie(cookies, replacement, url.protocol === 'https:' || process.env.NODE_ENV === 'production');
+    } catch (cause) {
+      if (!(cause instanceof UnlinkIdentityError)) throw cause;
+      return fail(cause.status, { action: 'unlink', error: cause.message });
+    }
+    redirect(303, '/profile?tab=security&sso=unlinked');
   },
 	revokeApp: async ({ locals, request }) => {
 		const data = await request.formData();

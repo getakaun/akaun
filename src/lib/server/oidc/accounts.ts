@@ -1,7 +1,9 @@
-import { and, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { verify } from "argon2";
+import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { JWTPayload } from "jose";
 import {
   groups,
+  oidcAttempts,
   oidcGroupMemberships,
   oidcIdentities,
   oidcLogoutReceipts,
@@ -12,6 +14,7 @@ import {
 import type { LedgerDb } from "../ledger/types.js";
 import { createSession } from "../auth.js";
 import {
+  allowsPassword,
   readAuthentication,
   digest,
   type AuthenticationSnapshot,
@@ -23,6 +26,7 @@ import {
 } from "../admin/access.js";
 import { diffRecords, recordAudit } from "../audit.js";
 import { createLogger } from "../logger.js";
+import { hit, reset } from "../rate-limit.js";
 
 const log = createLogger("oidc");
 
@@ -80,6 +84,146 @@ export function linkIdentity(
     action: "update",
     changes: [{ field: "ssoIdentityLinked", before: false, after: true }],
   });
+}
+
+export class UnlinkIdentityError extends Error {
+  constructor(
+    public readonly status: 400 | 403 | 409 | 429,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function canUnlinkIdentity(
+  settings: AuthenticationSnapshot,
+  account: Pick<
+    typeof users.$inferSelect,
+    "id" | "disabled" | "oidcManagedBy" | "passwordHash"
+  >,
+): boolean {
+  const normalPolicy = {
+    ...settings,
+    internalEnabled: settings.stored.internalAuthenticationEnabled,
+  };
+  return (
+    !account.disabled &&
+    !account.oidcManagedBy &&
+    !!account.passwordHash &&
+    allowsPassword(normalPolicy, account.id)
+  );
+}
+
+export async function unlinkIdentity(
+  db: LedgerDb,
+  input: {
+    userId: number;
+    sessionId: string;
+    revision: string;
+    password: string;
+  },
+): Promise<string | null> {
+  const settings = readAuthentication(db);
+  const issuer = settings.stored.authority;
+  const identity = and(
+    eq(oidcIdentities.issuer, issuer),
+    eq(oidcIdentities.userId, input.userId),
+  );
+  const changed = () =>
+    new UnlinkIdentityError(
+      409,
+      "The link or sign-in settings changed. Reload the page and try again.",
+    );
+  if (settings.revision !== input.revision) throw changed();
+
+  const target = (database: LedgerDb) =>
+    database
+      .select({
+        account: users,
+        subject: oidcIdentities.subject,
+        oidcConfiguration: sessions.oidcConfiguration,
+      })
+      .from(oidcIdentities)
+      .innerJoin(users, eq(users.id, oidcIdentities.userId))
+      .innerJoin(sessions, eq(sessions.userId, users.id))
+      .where(
+        and(
+          identity,
+          eq(sessions.id, input.sessionId),
+          gt(sessions.expiresAt, new Date().toISOString()),
+        ),
+      )
+      .get();
+
+  const current = target(db);
+  if (!current || !canUnlinkIdentity(settings, current.account))
+    throw new UnlinkIdentityError(
+      403,
+      "Unlinking requires an account that can sign in with a local password.",
+    );
+  if (!input.password || input.password.length > 1024)
+    throw new UnlinkIdentityError(400, "Enter your current password.");
+  const rateKey = `oidc-unlink-password:${input.userId}`;
+  if (hit(rateKey, 5, 15 * 60_000).limited)
+    throw new UnlinkIdentityError(
+      429,
+      "Too many password attempts. Try again later.",
+    );
+  if (
+    !(await verify(current.account.passwordHash, input.password).catch(
+      () => false,
+    ))
+  )
+    throw new UnlinkIdentityError(400, "Current password is incorrect.");
+  reset(rateKey);
+
+  return db.transaction(
+    (tx) => {
+      const latest = readAuthentication(tx);
+      const link = target(tx);
+      if (
+        latest.revision !== settings.revision ||
+        !link ||
+        link.subject !== current.subject ||
+        link.account.passwordHash !== current.account.passwordHash ||
+        !canUnlinkIdentity(latest, link.account)
+      )
+        throw changed();
+
+      tx.delete(oidcAttempts)
+        .where(
+          inArray(
+            oidcAttempts.linkSessionId,
+            tx
+              .select({ id: sessions.id })
+              .from(sessions)
+              .where(eq(sessions.userId, input.userId)),
+          ),
+        )
+        .run();
+      tx.delete(oidcIdentities).where(identity).run();
+      tx.delete(sessions)
+        .where(
+          and(
+            eq(sessions.userId, input.userId),
+            eq(sessions.oidcConfiguration, latest.identity),
+            eq(sessions.oidcSubject, link.subject),
+          ),
+        )
+        .run();
+      recordAudit(tx, {
+        recordType: "user",
+        recordId: input.userId,
+        userId: input.userId,
+        action: "update",
+        changes: [{ field: "ssoIdentityLinked", before: true, after: false }],
+      });
+
+      // The password was just verified, so the browser can switch to a local session.
+      return link.oidcConfiguration ? createSession(tx, input.userId) : null;
+    },
+    { behavior: "immediate" },
+  );
 }
 
 function provisionAccount(

@@ -86,7 +86,7 @@ const WRITE_ACTIONS: Record<string, string[]> = {
   attach_file: [],
   create_records: ["records"],
   change_records: ["update", "void", "delete"],
-  record_payments: ["pay", "allocate", "reimburse"],
+  record_payments: ["pay", "allocate", "reimburse", "advance", "issue_receipt"],
   change_allocations: ["reallocate"],
   match_bank_lines: ["match", "create_from_lines", "auto_match"],
   unmatch_bank_lines: ["unmatch"],

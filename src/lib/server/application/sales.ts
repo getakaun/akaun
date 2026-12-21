@@ -1,3 +1,11 @@
+import {
+  scheduleAmounts,
+  scheduleFromPreset,
+  type DepositTerms,
+} from "$lib/sales/deposit-terms.js";
+import { mainCurrencyCode } from "../currency/form.js";
+import { toMinor } from "../ledger/money.js";
+import { computeTotals } from "../queries/sales-doc-shared.js";
 import { withClosingRefusal } from "./closing-refusal.js";
 import { ClosedPeriodError } from "../closing/policy.js";
 import { z } from "zod";
@@ -10,6 +18,7 @@ import {
 import { isQuotationSealed, SEALED_SALES_FIELDS } from "$lib/sales/status.js";
 import { canEditQuotation } from "../locking.js";
 import { salesLinesSchema, salesRateSchema } from "../sales/schema.js";
+import { paymentSchedulePresets } from "../sales/payment-schedule-presets.js";
 import { getInvoice } from "../queries/invoices.js";
 import { getQuotation } from "../queries/quotations.js";
 import { getAccount } from "../queries/accounts.js";
@@ -73,6 +82,15 @@ export const createInvoiceShape = {
 export const createQuotationShape = {
   ...documentShape,
   expiryDate: isoDate.nullable().optional(),
+  paymentSchedulePreset: z
+    .object({
+      id: z.uuid(),
+      revision: z.number().int().positive(),
+    })
+    .optional(),
+  depositTerms: z
+    .never({ error: "Choose a payment schedule preset from Settings." })
+    .optional(),
 };
 
 export const updateInvoiceShape = z.object(createInvoiceShape).partial().shape;
@@ -360,6 +378,47 @@ export function deleteInvoice(
 
 // -------------------------------------------------------------- quotations
 
+function validateDepositTerms(
+  ctx: AppContext,
+  terms: DepositTerms | null | undefined,
+  total: number,
+  currency: string,
+  rate: number,
+  issueDate: string,
+) {
+  if (!terms) return null;
+  if (currency !== mainCurrencyCode(ctx.db) || rate !== 1)
+    return fail(
+      "INVALID_INPUT",
+      "Deposit terms require a quotation in the book currency.",
+    );
+  const schedule = scheduleAmounts(toMinor(total, 1), terms, issueDate);
+  return schedule.ok ? null : fail("INVALID_INPUT", schedule.reason);
+}
+
+function resolveSchedulePreset(
+  ctx: AppContext,
+  selection: NonNullable<
+    z.output<typeof createQuotationSchema>["paymentSchedulePreset"]
+  >,
+  currency: string,
+) {
+  const preset = paymentSchedulePresets(ctx.db).find(
+    ({ id }) => id === selection.id,
+  );
+  if (!preset || preset.revision !== selection.revision)
+    return fail(
+      "CONFLICT",
+      "This payment schedule preset changed. Reload the quotation and choose it again.",
+    );
+  if (preset.currency && preset.currency !== currency)
+    return fail(
+      "INVALID_INPUT",
+      "Choose a payment schedule preset in the quotation currency.",
+    );
+  return ok(scheduleFromPreset(preset));
+}
+
 export function createQuotation(
   ctx: AppContext,
   raw: unknown,
@@ -368,10 +427,26 @@ export function createQuotation(
   if (refused) return refused;
   const parsed = createQuotationSchema.safeParse(raw);
   if (!parsed.success) return invalidDocument(parsed.error);
+  const { paymentSchedulePreset, ...fields } = parsed.data;
+  const currency = fields.currency ?? "USD";
+  const schedule = paymentSchedulePreset
+    ? resolveSchedulePreset(ctx, paymentSchedulePreset, currency)
+    : ok(null);
+  if (!schedule.ok) return schedule;
+  const termsError = validateDepositTerms(
+    ctx,
+    schedule.value,
+    computeTotals(parsed.data.lines).total,
+    currency,
+    parsed.data.exchangeRate ?? 1,
+    parsed.data.issueDate,
+  );
+  if (termsError) return termsError;
   const contact = resolveContact(ctx, parsed.data);
   if (!contact.ok) return contact;
   const quotation = createQuotationService(ctx.db, actor(ctx), {
-    ...definedFields(parsed.data),
+    ...definedFields(fields),
+    depositTerms: schedule.value,
     contactId: contact.value ?? null,
     issueDate: parsed.data.issueDate,
     lines: parsed.data.lines,
@@ -402,19 +477,51 @@ export function updateQuotation(
   const stale = checkVersion(quotationVersion(ctx.db, id), expectedVersion);
   if (stale) return stale;
 
-  const patch: Record<string, unknown> = definedFields(parsed.data);
+  const { paymentSchedulePreset, ...fields } = parsed.data;
+  const patch: Record<string, unknown> = definedFields(fields);
   // Once it has gone to the customer, what it offers is fixed: a change to it
   // is a revision, so the customer can tell the new offer from the one they
   // hold.
   if (
     isQuotationSealed(quotation) &&
     (SEALED_SALES_FIELDS.some((f) => patch[f] !== undefined) ||
+      paymentSchedulePreset !== undefined ||
       Boolean(parsed.data.newContactName))
   ) {
     return fail(
       "REFUSED",
       "This quotation has been sent. Its customer, date, currency and line items are fixed — revise it to change them.",
     );
+  }
+  if (!isQuotationSealed(quotation)) {
+    const currency = parsed.data.currency ?? quotation.currency;
+    let terms = quotation.depositTerms;
+    if (paymentSchedulePreset) {
+      if (terms)
+        return fail(
+          "REFUSED",
+          "This quotation already has a saved payment schedule.",
+        );
+      const schedule = resolveSchedulePreset(
+        ctx,
+        paymentSchedulePreset,
+        currency,
+      );
+      if (!schedule.ok) return schedule;
+      terms = schedule.value;
+      patch.depositTerms = terms;
+    }
+    const termsError = validateDepositTerms(
+      ctx,
+      terms,
+      parsed.data.lines
+        ? computeTotals(parsed.data.lines).total
+        : quotation.total,
+      currency,
+      parsed.data.exchangeRate ?? quotation.exchangeRate,
+      parsed.data.issueDate ?? quotation.issueDate,
+    );
+    if (termsError) return termsError;
   }
   if (!patch.contactId && parsed.data.newContactName) {
     const contact = resolveContact(ctx, parsed.data);
@@ -514,6 +621,8 @@ export function deleteQuotation(
   if (result.ok) return ok({ id });
   if (result.reason === "not_found")
     return missing("That quotation no longer exists.");
+  if (result.reason === "advance_linked")
+    return fail("REFUSED", "This quotation is linked to a customer advance and is kept with its payment history.");
   if (result.reason === "converted")
     return fail("REFUSED", "Converted quotations cannot be deleted.");
   return fail(

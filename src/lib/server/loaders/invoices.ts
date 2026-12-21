@@ -1,3 +1,4 @@
+import { invoiceAdvances } from "../application/customer-advances.js";
 import type { Actions } from "@sveltejs/kit";
 import { db } from "$lib/server/db/client.js";
 import { getInvoice, listInvoices } from "$lib/server/queries/invoices.js";
@@ -48,6 +49,11 @@ export function loadInvoiceDetail(locals: App.Locals, id: number) {
 
   return {
     invoice,
+    advances: can(locals, "records.read") ? invoiceAdvances({ db, locals }, id).map((advance) => ({
+      ...advance,
+      quoteId: can(locals, "quotations.read") ? advance.quoteId : null,
+      activity: advance.activity.filter((item) => item.invoiceId === id),
+    })) : [],
     perms: {
       change: can(locals, "invoices.update"),
       delete: can(locals, "invoices.delete"),

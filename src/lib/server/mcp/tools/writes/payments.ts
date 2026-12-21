@@ -13,6 +13,12 @@ import {
 import { createRecord, settlePayment } from "../../../application/records.js";
 import { createReimbursement } from "../../../application/reimbursements.js";
 import {
+  receiveAdvanceSchema,
+  runAdvanceAction,
+  type AdvanceReceiptInput,
+} from "../../../application/customer-advances.js";
+import { issuePaymentReceipt } from "../../../application/payment-receipts.js";
+import {
   correctPaymentAllocations,
   preparePaymentCorrection,
 } from "../../../application/payment-corrections.js";
@@ -39,7 +45,12 @@ import {
   type PaymentDirection,
   type PaymentDirectionFailure,
 } from "../../../application/payment-direction.js";
-import { fail, ok, type AppResult } from "../../../application/result.js";
+import {
+  fail,
+  ok,
+  type AppFailure,
+  type AppResult,
+} from "../../../application/result.js";
 import { recordVersion } from "../../../application/version.js";
 import { accountDefaultId } from "../../../services/account-defaults.js";
 import { isMoneyPotAccount } from "../../../ledger/account-type.js";
@@ -47,8 +58,9 @@ import { fromMinor } from "../../../ledger/money.js";
 import { outstandingOf } from "../../../ledger/settlement-rules.js";
 import type { LedgerDb } from "../../../ledger/types.js";
 import { getSide } from "../../../queries/settlements.js";
-import { batchToolResult } from "../../batch-result.js";
+import { batchToolResult, type ItemFailure } from "../../batch-result.js";
 import { toolError, type ToolErrorBody } from "../../envelope.js";
+import { issuePaymentReceiptLink } from "../../file-links.js";
 import { dateInput, mainCurrency, money, moneyInput } from "../../format.js";
 import { resolveError } from "../../resolve.js";
 import {
@@ -210,23 +222,63 @@ const reimburseInput = z.object({
   reference: z.string().trim().max(200).optional(),
 });
 
+const advanceInput = z.object({
+  contact: refInput.describe("The customer who paid: id or exact name."),
+  account: refInput.describe(
+    "The bank, cash or wallet account that received the money.",
+  ),
+  date: dateInput,
+  amount: moneyInput.pipe(receiveAdvanceSchema.shape.amountMinor),
+  request_id: receiveAdvanceSchema.shape.requestId.describe(
+    "A unique id for this actual payment. Reuse it when retrying the same payment.",
+  ),
+  quotation_id: receiveAdvanceSchema.shape.quoteId.describe(
+    "The accepted quotation's id, if linked.",
+  ),
+  reference: receiveAdvanceSchema.shape.reference,
+  method: receiveAdvanceSchema.shape.method,
+  confirm_new: z
+    .boolean()
+    .optional()
+    .describe("Set true only after confirming this is a separate payment."),
+  confirm_quote_overage: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set true only after the user confirms the advance will take total advances above the quotation total.",
+    ),
+});
+
+const issueReceiptInput = z.object({
+  payment: refInput.describe(
+    "The posted incoming payment or customer advance: id or record number.",
+  ),
+  expected_version: z
+    .string()
+    .min(1)
+    .describe("The payment's v from recording or reading it."),
+  method: receiveAdvanceSchema.shape.method,
+});
+
 const recordPaymentsInput = z.object({
   pay: z.array(payInput).max(50, SPLIT_CALL).optional(),
   allocate: z.array(allocateInput).max(50, SPLIT_CALL).optional(),
   reimburse: z.array(reimburseInput).max(50, SPLIT_CALL).optional(),
+  advance: z.array(advanceInput).max(50, SPLIT_CALL).optional(),
+  issue_receipt: z.array(issueReceiptInput).max(50, SPLIT_CALL).optional(),
   ...batchControls,
 });
 type RecordPaymentsArgs = z.output<typeof recordPaymentsInput>;
 
-const RECORD_PAYMENTS_DESCRIPTION = `Record money paid or received against what is owed, and apply payments or credits that already exist. Use it, not a plain record, when a bill, invoice or claim is paid: name records by id or number (e.g. "EXP-2026-0042") and the server finds the line each one owes.
+const RECORD_PAYMENTS_DESCRIPTION = `Record money paid or received, apply credit, or issue an official PDF payment receipt. Name records by id or number.
 
-- pay[]: a new payment or receipt in the main currency, out of or into a money account (bank, cash, card). allocate lists what it settles. use_credit first applies an earlier payment or credit of the same contact (to = the record it settles). direction is worked out from the records when omitted. A refund must use up the overpayment in full. amount "0" with use_credit applies credit only.
-- allocate[]: apply an existing payment or credit to open records of the same contact.
-- reimburse[]: repay one person for expenses they paid personally: items are the expense records; cash with paid_from is paid now; credits are their earlier credit.
+- pay[]: record a payment against what is owed. allocate lists what it settles; use_credit applies earlier credits first (to = the record it settles). Omitted direction is inferred. A refund uses up the overpayment. amount "0" with use_credit applies credit only.
+- allocate[]: apply an existing payment to records of the same contact.
+- reimburse[]: repay expenses a person paid personally. Use items, cash with paid_from, and/or earlier credits.
+- advance[]: record the actual amount received as a customer advance. With quotation_id, dry-run first to see any schedule warning. Above the quotation total, ask the user before setting confirm_quote_overage.
+- issue_receipt[]: issue the numbered PDF for a posted customer payment. Send its v as expected_version. A saved call returns a short-lived, single-use download link. Repeat to get a fresh link for the same receipt.
 
-Amounts are decimal strings in the main currency ("1285.50"); an omitted allocation amount takes what is outstanding (without records.read, send every amount). A record with two owed lines answers AMBIGUOUS: resend with line_account from the candidates.
-
-The result gives each record's outstanding before and after (with records.read), and each payment's v and allocations_v (to change its allocations later). Up to 50 items per call, saved all or nothing. dry_run: true saves nothing; idempotency_key makes a retried call return the first result. Bookkeeping only: no money is sent.`;
+Amounts are decimal strings in the main currency. Omitted allocation amounts take what is outstanding (requires records.read). If ambiguous, select a line_account from the candidates. Readable balances and versions are returned where applicable. Up to 50 items, all or nothing. dry_run saves nothing. idempotency_key makes retries safe. No money is sent.`;
 
 /** Readable figures for one owed record, before and after the item ran. */
 type Settled = {
@@ -238,7 +290,9 @@ type Settled = {
   outstanding_after?: string;
 };
 
-type PaymentValue = Record<string, unknown>;
+type PaymentValue = Record<string, unknown> & {
+  receipt?: { record_id: number; number: string; issue_date: string };
+};
 
 /** The record's own name in output: its number, or `#id`. */
 export function recordNo(record: Pick<RecordBrief, "id" | "recordNumber">) {
@@ -834,6 +888,91 @@ function runReimburse(
   return ok(value);
 }
 
+export function advancePaymentFailure(
+  failure: AppFailure,
+  path: string,
+): ItemFailure {
+  if (
+    failure.issues?.some((issue) => issue.path[0] === "confirmQuoteOverage")
+  ) {
+    return {
+      ...failure,
+      issues: undefined,
+      path: `${path}.confirm_quote_overage`,
+      fix: "Ask the user to confirm the overage. Then retry with confirm_quote_overage: true.",
+    };
+  }
+  if (failure.code === "CONFLICT") {
+    return {
+      ...failure,
+      path: `${path}.confirm_new`,
+      fix: "Check the existing payment first. If the user confirms a separate payment, retry with confirm_new: true.",
+    };
+  }
+  return failure;
+}
+
+function runAdvancePayment(
+  ctx: AppContext,
+  input: AdvanceReceiptInput,
+  path: string,
+): AppResult<PaymentValue> {
+  const result = runAdvanceAction(ctx, receiveAdvanceSchema.parse(input));
+  if (!result.ok) return advancePaymentFailure(result, path);
+  const payment = result.value;
+  return ok({
+    payment: {
+      id: payment.id,
+      no: recordNo(payment),
+      date: payment.date,
+      amount: money(payment.amountMinor),
+      v: recordVersion(ctx.db, payment.id),
+    },
+    currency: mainCurrency(ctx.db),
+    ...(payment.advanceWarning ? { warning: payment.advanceWarning } : {}),
+  });
+}
+
+function recordPaymentsReply(
+  ctx: ToolContext,
+  result: BatchResult<PaymentValue>,
+  meta: ToolCallMeta,
+): CallToolResult {
+  return batchToolResult(redactBalances(ctx, result), {
+    requestId: meta.requestId,
+    formatValue: (value) => {
+      if (!result.ok || !result.value.saved || !value.receipt) return value;
+      const receipt = value.receipt;
+      try {
+        // Generate a fresh link after commit, including on a batch replay.
+        const link = issuePaymentReceiptLink(
+          ctx.locals.user!.id,
+          receipt.record_id,
+          ctx.requestOrigin,
+        );
+        return {
+          ...value,
+          receipt: {
+            ...receipt,
+            download_url: link.downloadUrl,
+            expires_at: link.expiresAt,
+          },
+        };
+      } catch {
+        return {
+          ...value,
+          receipt: {
+            ...receipt,
+            pdf_path: `/api/records/${receipt.record_id}/receipt?download=1`,
+          },
+          warning:
+            "The receipt was issued. A download link is unavailable. Open the payment in Akaun to download it.",
+        };
+      }
+    },
+  });
+}
+
 const recordPayments = defineWriteTool({
   base: "record_payments",
   title: "Record payments",
@@ -849,16 +988,31 @@ const recordPayments = defineWriteTool({
   handler: async (ctx, args, meta) => {
     const refused = refuseActions(ctx, meta, "record_payments", args);
     if (refused) return refused;
+    if (args.advance?.some((item) => item.quotation_id !== undefined)) {
+      const shortfalls = missingForActions(ctx.locals, "record_payments", [
+        "quotation_advance",
+      ]);
+      if (shortfalls.length)
+        return toolError(actionRefusal(meta.name, shortfalls));
+    }
     const call = batchCall(meta, args, {
       pay: args.pay,
       allocate: args.allocate,
       reimburse: args.reimburse,
+      advance: args.advance,
+      issue_receipt: args.issue_receipt,
     });
     // Before any reference is resolved: a retry replays the first answer.
     const replay = storedReplay<PaymentValue>(ctx, call);
-    if (replay) return batchReply(redactBalances(ctx, replay), meta);
-    if (!args.pay?.length && !args.allocate?.length && !args.reimburse?.length)
-      return nothingToDo("pay, allocate or reimburse");
+    if (replay) return recordPaymentsReply(ctx, replay, meta);
+    if (
+      !args.pay?.length &&
+      !args.allocate?.length &&
+      !args.reimburse?.length &&
+      !args.advance?.length &&
+      !args.issue_receipt?.length
+    )
+      return nothingToDo("pay, allocate, reimburse, advance or issue_receipt");
 
     const refs = new Refs(ctx, meta);
     const pays = args.pay ? planPay(refs, args.pay) : [];
@@ -866,6 +1020,64 @@ const recordPayments = defineWriteTool({
     const reimburses = args.reimburse
       ? planReimburse(refs, args.reimburse)
       : [];
+    const advances = (args.advance ?? []).flatMap((item, i) => {
+      const path = `advance[${i}]`;
+      const contact = refs.contact(item.contact, `${path}.contact`);
+      const account = refs.account(item.account, `${path}.account`);
+      if (!contact || !account) return [];
+      return [
+        {
+          action: "advance",
+          label: path,
+          run: (c: AppContext) =>
+            runAdvancePayment(
+              c,
+              {
+                kind: "receipt",
+                contactId: contact.id,
+                bankAccountId: account.id,
+                amountMinor: item.amount,
+                date: item.date,
+                requestId: item.request_id,
+                quoteId: item.quotation_id,
+                reference: item.reference,
+                method: item.method,
+                confirmNew: item.confirm_new,
+                confirmQuoteOverage: item.confirm_quote_overage,
+              },
+              path,
+            ),
+        },
+      ];
+    });
+    const receipts = (args.issue_receipt ?? []).flatMap((item, i) => {
+      const path = `issue_receipt[${i}]`;
+      const payment = refs.record(item.payment, `${path}.payment`);
+      if (!payment) return [];
+      return [
+        {
+          action: "issue_receipt",
+          label: `${path} ${recordNo(payment)}`,
+          run: (c: AppContext): AppResult<PaymentValue> => {
+            const receipt = issuePaymentReceipt(
+              c,
+              payment.id,
+              item.method,
+              item.expected_version,
+            );
+            return receipt.ok
+              ? ok({
+                  receipt: {
+                    record_id: payment.id,
+                    number: receipt.value.receiptNumber,
+                    issue_date: receipt.value.issueDate,
+                  },
+                })
+              : receipt;
+          },
+        },
+      ];
+    });
     const missed = refs.failure();
     if (missed) return missed;
 
@@ -887,9 +1099,11 @@ const recordPayments = defineWriteTool({
           label: `reimburse[${i}]`,
           run: (c: AppContext) => runReimburse(c, plan),
         })),
+        ...advances,
+        ...receipts,
       ],
     });
-    return batchReply(redactBalances(ctx, result), meta);
+    return recordPaymentsReply(ctx, result, meta);
   },
 });
 

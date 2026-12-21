@@ -37,7 +37,7 @@ describe("API permission coverage", () => {
   it("has a permission check in every endpoint", () => {
     const missing = routes("src/routes/api").filter(
       (path) =>
-        !ALLOWED_WITHOUT_A_CHECK.has(path) &&
+        !ALLOWED_WITHOUT_A_CHECK.has(path.replaceAll("\\", "/")) &&
         !/\bcan(All)?\(|application\/|services\/reconciliation|mcp\/file-links/.test(
           readFileSync(path, "utf8"),
         ),

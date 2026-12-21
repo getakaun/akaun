@@ -1,5 +1,6 @@
 <script lang="ts" generics="K extends SalesDocKind">
 	import ContactSelect from '$lib/components/ui/ContactSelect.svelte';
+	import { resolve } from '$app/paths';
 	import LineItemEditor from '$lib/components/ui/LineItemEditor.svelte';
 	import DatePicker from '$lib/components/ui/date-picker/DatePicker.svelte';
 	import * as Select from '$lib/components/ui/select/index.js';
@@ -7,6 +8,9 @@
 	import { Textarea } from '$lib/components/ui/textarea/index.js';
 	import { mainCurrency } from '$lib/currency-state.svelte.js';
 	import { CURRENCIES } from '$lib/currency.js';
+	import { toMinor } from '$lib/money-input.js';
+	import { paymentSchedule, scheduleAmounts, scheduleFromPreset, type PaymentSchedulePreset } from '$lib/sales/deposit-terms.js';
+	import PaymentScheduleTable from './PaymentScheduleTable.svelte';
 	import { EntityType } from '$lib/enums.js';
 	import { addDaysISO, daysBetweenISO, localToday } from '$lib/local-date.js';
 	import { isQuotationSealed } from '$lib/sales/status.js';
@@ -42,6 +46,8 @@
 		// Days from the issue date a new document's second date starts at; null
 		// leaves it empty. Ignored when editing (`doc` set).
 		defaultDays = null,
+		presets = [],
+		canManagePresets = false,
 		// Write-only out-parameters: the frame around this form reads them to
 		// decide whether to show a save bar and what to put on it.
 		// eslint-disable-next-line no-useless-assignment
@@ -55,6 +61,8 @@
 		kind: K;
 		doc?: SalesDoc<K> | null;
 		defaultDays?: number | null;
+		presets?: PaymentSchedulePreset[];
+		canManagePresets?: boolean;
 		dirty?: boolean;
 		saving?: boolean;
 		error?: string;
@@ -79,8 +87,16 @@
 	let exchangeRate = $state('1');
 	let notes = $state('');
 	let terms = $state('');
+	let selectedPresetId = $state('none');
+	const savedSchedule = $derived(source && 'depositTerms' in source ? source.depositTerms : null);
+	const availablePresets = $derived(presets.filter((preset) => preset.currency === null || preset.currency === currency));
+	const selectedPreset = $derived(availablePresets.find((preset) => preset.id === selectedPresetId));
+	const schedule = $derived(savedSchedule ?? (selectedPreset ? scheduleFromPreset(selectedPreset) : null));
 	let reference = $state('');
 	let lines = $state<LineInput[]>([]);
+	const quoteTotalMinor = $derived(toMinor(lines.reduce((total, line) =>
+		line.description.trim() ? total + line.quantity * line.unitPrice : total, 0), 1));
+	const schedulePreview = $derived(schedule ? scheduleAmounts(quoteTotalMinor, schedule, issueDate) : null);
 	let rateFetching = $state(false);
 	let rateError = $state('');
 	// Bumped by every seed, so the contact picker (which keeps its own label)
@@ -135,6 +151,7 @@
 			notes,
 			terms,
 			reference,
+			selectedPresetId,
 			lines
 		]);
 	}
@@ -156,6 +173,7 @@
 		exchangeRate = from ? String(from.exchangeRate) : '1';
 		notes = from?.notes ?? '';
 		terms = from?.terms ?? '';
+		selectedPresetId = 'none';
 		reference = from?.reference ?? '';
 		lines = from
 			? from.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
@@ -224,6 +242,11 @@
 			return 'Give every priced line a description.';
 		const rate = parseFloat(exchangeRate);
 		if (exchangeRate.trim() && !(rate > 0)) return 'The exchange rate must be more than zero.';
+		if (selectedPresetId !== 'none' && !selectedPreset) return 'Choose an available payment schedule preset.';
+		if (schedule) {
+			if (currency !== mainCurrency() || rate !== 1) return 'Use the book currency for a payment schedule.';
+			if (schedulePreview && !schedulePreview.ok) return schedulePreview.reason;
+		}
 		return null;
 	}
 
@@ -237,6 +260,7 @@
 		if (sealed) return wording;
 		return {
 			...wording,
+			...(selectedPreset ? { paymentSchedulePreset: { id: selectedPreset.id, revision: selectedPreset.revision } } : {}),
 			issueDate,
 			contactId: resolvedContactId,
 			currency,
@@ -370,7 +394,9 @@
 	<div class="field-grid field">
 		<div>
 			<label class="field-label" for={id('currency')}>Currency</label>
-			<Select.Root type="single" bind:value={currency}>
+			<Select.Root type="single" bind:value={currency} onValueChange={(next) => {
+				if (next !== mainCurrency()) selectedPresetId = 'none';
+			}}>
 				<Select.Trigger id={id('currency')} class="w-full" disabled={sealed}>{currency}</Select.Trigger>
 				<Select.Content>
 					{#each CURRENCIES as c (c.code)}
@@ -408,6 +434,43 @@
 	<LineItemEditor bind:lines currency={currency} disabled={sealed} />
 </section>
 
+{#if kind === 'quotation' && !sealed}
+	<section class="detail-card">
+		<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
+		{#if savedSchedule}
+			<p class="field-hint">{paymentSchedule(savedSchedule).presetName ?? 'Saved payment schedule'}</p>
+		{:else if currency !== mainCurrency()}
+			<p class="card-empty">Payment schedules are available for quotations in the book currency.</p>
+		{:else if availablePresets.length}
+			<div class="field">
+				<label class="field-label" for={id('payment-schedule')}>Preset</label>
+				<Select.Root type="single" bind:value={selectedPresetId}>
+					<Select.Trigger id={id('payment-schedule')} class="w-full">
+						{selectedPreset?.name ?? 'No payment schedule'}
+					</Select.Trigger>
+					<Select.Content>
+						<Select.Item value="none" label="No payment schedule" />
+						{#each availablePresets as preset (preset.id)}
+							<Select.Item value={preset.id} label={preset.name} />
+						{/each}
+					</Select.Content>
+				</Select.Root>
+			</div>
+		{:else if canManagePresets}
+			<a class="text-sm underline" href={resolve('/(app)/settings/payment-schedules')}>Set up payment schedule presets</a>
+		{:else}
+			<p class="card-empty">No payment schedule presets are available.</p>
+		{/if}
+		{#if schedule}
+			<PaymentScheduleTable terms={schedule} {currency} amounts={schedulePreview} />
+			{#if schedulePreview && !schedulePreview.ok}
+				<p class="field-hint">{schedulePreview.reason}</p>
+			{:else if !savedSchedule}
+				<p class="field-hint">The schedule is saved with this quotation.</p>
+			{/if}
+		{/if}
+	</section>
+{/if}
 <section class="detail-card">
 	<div class="detail-card-head"><span class="detail-card-title">Notes and terms</span></div>
 	<div class="field">

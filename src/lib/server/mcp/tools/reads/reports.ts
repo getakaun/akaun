@@ -523,6 +523,7 @@ const getReport = defineReadTool({
           direction,
           openOnly: true,
           asOf: asAt,
+          dateTo: asAt,
         });
         const open = ageing.items
           .filter((i) => i.position !== "credit")

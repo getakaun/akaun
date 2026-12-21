@@ -164,6 +164,10 @@
 					Overpayments to this contact: {formatMinor(data.creditsPaidMinor)} available for future bills
 					or refund.
 				</p>{/if}
+			{#if data.customerAdvanceMinor > 0}
+				<p class="mt-2 text-sm">Customer advances held: {formatMinor(data.customerAdvanceMinor)}</p>
+			{/if}
+
 			{#if data.creditsReceivedMinor > 0}<p class="mt-2 text-sm">
 					Credits received: {formatMinor(data.creditsReceivedMinor)} available for future invoices or
 					refund.

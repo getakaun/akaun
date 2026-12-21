@@ -4,7 +4,7 @@ import { fileStore } from "$lib/server/file-storage.js";
 import { downloadMcpFile } from "$lib/server/mcp/file-links.js";
 
 // downloadMcpFile verifies the capability and rechecks the token owner's
-// record or reconciliation permissions, without cookies.
+// access to the file without cookies.
 export const GET: RequestHandler = ({ params, request }) =>
   downloadMcpFile(db, fileStore(), params.token, request);
 

@@ -1,8 +1,10 @@
 <script lang="ts">
+	import CustomerAdvanceAction from "./CustomerAdvanceAction.svelte";
+	import PaymentReceipt from "./PaymentReceipt.svelte";
   import RecordAssets from '$lib/components/assets/RecordAssets.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Ban, ChevronRight, FileText, Scale, Undo2, Users } from '@lucide/svelte';
+	import { Ban, ChevronRight, FileText, Receipt, Scale, Undo2, Users } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -357,7 +359,7 @@
 		defaultAccountId={data.defaultAccountId}
 		lastForeignCurrencyExpense={data.lastForeignCurrencyExpense}
 		lastForeignCurrencyIncome={data.lastForeignCurrencyIncome}
-		canChange={data.perms.change && !fromInvoice && !reimbursement.generated && !inVoidPair}
+		canChange={data.perms.change && !data.advance && !data.receipt && !fromInvoice && !reimbursement.generated && !inVoidPair}
 		canAdjust={data.perms.adjustments}
 	/>
 {/snippet}
@@ -379,9 +381,9 @@
 			blockedReason={periodClosed ? MONTH_CLOSED_REASON : null}
 			{canCorrectContact}
 			{canCorrectDate}
-			canDelete={data.perms.delete && !reimbursement.generated && !inVoidPair}
+			canDelete={data.perms.delete && !data.advance && !data.receipt && !reimbursement.generated && !inVoidPair}
 			{deleteBlockedReason}
-			canVoid={data.perms.void && !inVoidPair}
+			canVoid={data.perms.void && !data.advance && !inVoidPair}
 			{voidBlockedReason}
 			{dirty}
 			{saving}
@@ -421,7 +423,9 @@
 			<span class="detail-hero-amount">{formatMinor(record.amountMinor)}</span>
 			<!-- Moving money between two accounts you hold owes nobody anything, so
 			     "paid" is not a state it can be in (FR-007). -->
-			{#if record.kind !== LedgerRecordKind.Transfer || inVoidPair}
+			{#if data.advance?.kind === 'receipt' && !inVoidPair}
+				<StatusBadge status="received" />
+			{:else if (!data.advance && record.kind !== LedgerRecordKind.Transfer) || inVoidPair}
 				<StatusBadge status={statusLabelFor(record)} />
 				{#if record.outstandingMinor > 0 && !inVoidPair}
 					<span class="detail-hero-note">
@@ -554,6 +558,66 @@
 			</section>
 		{/if}
 
+		<PaymentReceipt recordId={record.id} receipt={data.receipt} canIssue={data.canIssueReceipt} voided={inVoidPair} />
+		{#if data.advance}
+			{@const advance = data.advance}
+			{@const canRefund = data.perms.add && (advance.balance?.unappliedMinor ?? 0) > 0}
+			{@const canLink = advance.linkableQuotes && advance.balance && advance.balance.appliedMinor === 0 &&
+				advance.balance.unappliedMinor > 0 && (advance.quoteId || advance.linkableQuotes.length)}
+			{@const canReverse = !inVoidPair && !periodClosed && data.perms.add &&
+				(advance.kind === 'application' ? data.perms.correctAllocations || data.perms.delete : data.perms.void)}
+			{#if advance.balance || advance.quoteId || advance.advanceRecordId || advance.invoiceId || canReverse}
+				<section class="detail-card">
+					<div class="detail-card-head"><span class="detail-card-title">Customer advance</span></div>
+					{#if advance.balance}
+						<div class="detail-list">
+							<div class="detail-row"><span class="detail-key">Applied</span><span class="detail-val num text-right">{formatMinor(advance.balance.appliedMinor)}</span></div>
+							<div class="detail-row"><span class="detail-key">Refunded</span><span class="detail-val num text-right">{formatMinor(advance.balance.refundedMinor)}</span></div>
+							<div class="detail-row"><span class="detail-key">Available</span><span class="detail-val num strong text-right">{formatMinor(advance.balance.unappliedMinor)}</span></div>
+						</div>
+					{/if}
+					{#if advance.quoteId || advance.advanceRecordId || advance.invoiceId}
+						<div class="mt-3 grid gap-2">
+							{#if advance.quoteId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/quotations/[id]', { id: String(advance.quoteId) }))}>
+									<span class="ob-icon"><FileText size={15} /></span><span class="ob-main"><span class="ob-title">Linked quotation</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+							{#if advance.advanceRecordId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/records/[id]', { id: String(advance.advanceRecordId) }))}>
+									<span class="ob-icon"><Receipt size={15} /></span><span class="ob-main"><span class="ob-title">Original advance</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+							{#if advance.invoiceId}
+								<button type="button" class="related-link ob-card"
+									onclick={() => goto(resolve('/(app)/invoices/[id]', { id: String(advance.invoiceId) }))}>
+									<span class="ob-icon"><FileText size={15} /></span><span class="ob-main"><span class="ob-title">Applied invoice</span></span>
+									<ChevronRight size={14} color="var(--muted-foreground)" />
+								</button>
+							{/if}
+						</div>
+					{/if}
+					{#if canRefund || canLink || canReverse}
+						<div class="mt-3 flex flex-wrap gap-2">
+							{#if canRefund && advance.balance}
+								<CustomerAdvanceAction kind="refund" recordId={record.id}
+									maxMinor={advance.balance.unappliedMinor} accounts={data.accounts} />
+							{/if}
+							{#if canLink && advance.linkableQuotes}
+								<CustomerAdvanceAction kind="link" recordId={record.id} quoteId={advance.quoteId} quotes={advance.linkableQuotes} maxMinor={advance.balance?.unappliedMinor ?? 0} />
+							{/if}
+							{#if canReverse}<CustomerAdvanceAction kind="reverse" recordId={record.id} />{/if}
+						</div>
+					{/if}
+				</section>
+			{/if}
+		{/if}
+
+
 		<!--
 			Shown wherever settling applies, empty or not: a payment can always be
 			allocated, and a record that is still owed can always be paid. A record paid
@@ -578,7 +642,7 @@
 				{/if}
 				<SettlementList
 					links={settlementLinks}
-					onundo={data.perms.correctAllocations && !inVoidPair ? undoPayment : undefined}
+					onundo={data.perms.correctAllocations && !data.advance && !inVoidPair ? undoPayment : undefined}
 					emptyLabel={isPayment
 						? 'This payment is not allocated to a record yet.'
 						: 'No payments are applied yet.'}

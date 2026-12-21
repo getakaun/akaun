@@ -18,6 +18,7 @@ export type LayoutRenderData = {
   document: {
     invoiceNumber?: string;
     quotationNumber?: string;
+    receipt?: ReceiptDetails;
     issueDate: string | null;
     dueDate?: string | null;
     expiryDate?: string | null;
@@ -38,6 +39,7 @@ export type LayoutRenderData = {
      * `server/pdf/sales-pdf.ts` from the ledger's main-currency cents.
      */
     amountPaid?: number;
+    advanceApplied?: number;
     amountDue?: number;
     paid?: boolean;
     isOverdue?: boolean;
@@ -64,6 +66,14 @@ export type LayoutRenderData = {
    * one not yet sent, so a printed copy cannot pass for a live demand.
    */
   statusStamp?: StatusStamp | null;
+};
+
+export type ReceiptDetails = {
+  number: string;
+  paymentDate: string;
+  method: string;
+  quotationNumber: string | null;
+  invoiceNumbers: string[];
 };
 
 export type StatusStamp = "VOID" | "DRAFT" | "SUPERSEDED";

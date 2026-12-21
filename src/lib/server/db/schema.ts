@@ -406,6 +406,7 @@ export const SEQUENCE_DOCUMENT_TYPE = {
   payment: 2,
   quotation: 3,
   invoice: 4,
+  receipt: 5,
 } as const;
 export type SequenceDocumentType = keyof typeof SEQUENCE_DOCUMENT_TYPE;
 export type SequenceDocumentTypeCode =
@@ -830,6 +831,7 @@ export const quotations = sqliteTable("quotations", {
   terms: text("terms"),
   // Plain integer — no FK to avoid circular reference with invoices.
   convertedInvoiceId: integer("converted_invoice_id"),
+  depositTerms: text("deposit_terms", { mode: "json" }).$type<import("$lib/sales/deposit-terms.js").DepositTerms>(),
   // 0 for an original; n for the nth revision (number suffixed `-R<n>`). A quote
   // that has gone to the customer is never edited; it is revised into a new
   // draft and the old one is marked Superseded, pointing at its replacement.
@@ -1577,6 +1579,34 @@ export const settlements = sqliteTable(
 );
 
 // Replaces expense_attachments, income_attachments and claim_attachments (FR-032b).
+export const customerAdvanceEntries = sqliteTable(
+  "customer_advance_entries",
+  {
+    recordId: integer("record_id").primaryKey().references(() => ledgerRecords.id, { onDelete: "restrict" }),
+    kind: text("kind", { enum: ["receipt", "application", "refund"] }).notNull(),
+    advanceRecordId: integer("advance_record_id").references(() => ledgerRecords.id, { onDelete: "restrict" }),
+    quoteId: integer("quote_id").references(() => quotations.id, { onDelete: "restrict" }),
+    invoiceId: integer("invoice_id").references(() => invoices.id, { onDelete: "restrict" }),
+    controlMovementId: integer("control_movement_id").notNull().references(() => ledgerMovements.id, { onDelete: "restrict" }),
+    requestId: text("request_id").notNull().unique(),
+    request: text("request").notNull(),
+    method: text("method"),
+  },
+  (t) => [
+    index("customer_advance_quote_idx").on(t.quoteId),
+    index("customer_advance_source_idx").on(t.advanceRecordId),
+    index("customer_advance_invoice_idx").on(t.invoiceId),
+  ],
+);
+
+export const paymentReceipts = sqliteTable("payment_receipts", {
+  recordId: integer("record_id").primaryKey().references(() => ledgerRecords.id, { onDelete: "restrict" }),
+  receiptNumber: text("receipt_number").notNull().unique(),
+  issueDate: text("issue_date").notNull(),
+  issuedBy: integer("issued_by").references(() => users.id),
+  snapshot: text("snapshot", { mode: "json" }).notNull().$type<import("$lib/sales/payment-receipt.js").PaymentReceiptSnapshot>(),
+});
+
 export const recordAttachments = sqliteTable(
   "record_attachments",
   {

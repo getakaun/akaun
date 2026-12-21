@@ -29,6 +29,7 @@ export function failureResponse(
           reason: result.reason,
           code: result.code,
           currentVersion: result.currentVersion,
+          issues: result.issues,
         },
         { status: 409 },
       );

@@ -129,7 +129,7 @@ const INITIAL_DEFAULT_CODES: Readonly<
   Record<
     Exclude<
       DefaultAccountPurposeCode,
-      typeof DefaultAccountPurpose.ReimbursementsPayable
+      typeof DefaultAccountPurpose.ReimbursementsPayable | typeof DefaultAccountPurpose.CustomerAdvances
     >,
     number
   >

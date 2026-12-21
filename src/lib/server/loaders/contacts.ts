@@ -1,3 +1,4 @@
+import { customerAdvanceBalance } from "../queries/customer-advances.js";
 import type { Actions } from "@sveltejs/kit";
 import { db } from "$lib/server/db/client.js";
 import {
@@ -119,6 +120,7 @@ export function loadContactDetail(locals: App.Locals, id: number) {
     obligationsToUsMinor: receivable?.obligationsMinor ?? 0,
     obligationsWeOweMinor: payable?.obligationsMinor ?? 0,
     creditsReceivedMinor: receivable?.creditsMinor ?? 0,
+    customerAdvanceMinor: canSeeRecords ? customerAdvanceBalance(db, id) : 0,
     creditsPaidMinor: payable?.creditsMinor ?? 0,
     perms: {
       change: can(locals, "contacts.update"),

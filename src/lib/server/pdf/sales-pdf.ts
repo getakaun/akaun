@@ -1,3 +1,8 @@
+import {
+  milestoneDueLabel,
+  scheduleAmounts,
+} from "$lib/sales/deposit-terms.js";
+import { fmtDate, fmtMoney } from "./layout.js";
 import { existsSync } from "fs";
 import { join } from "path";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -125,11 +130,25 @@ export function salesPdfData(
 
   if (kind === "quotation") {
     const quotation = doc as Quotation;
+    const amounts = quotation.depositTerms
+      ? scheduleAmounts(toMinor(quotation.total, 1), quotation.depositTerms)
+      : null;
+    const schedule = amounts?.ok
+      ? [
+          "Payment schedule",
+          ...amounts.milestones.map(
+            ({ label, due, amountMinor }) =>
+              `${label} · ${milestoneDueLabel(due, fmtDate)} · ${fmtMoney(amountMinor / 100, quotation.currency)}`,
+          ),
+          `Final balance · ${amounts.balanceDueDate ? fmtDate(amounts.balanceDueDate) : "On delivery"} · ${fmtMoney(amounts.balanceMinor / 100, quotation.currency)}`,
+        ].join("\n")
+      : null;
     return {
       document: {
         ...common,
         quotationNumber: quotation.quotationNumber,
         expiryDate: quotation.expiryDate,
+        terms: [schedule, common.terms].filter(Boolean).join("\n\n") || null,
       },
       settings,
       docTypeLabel: "QUOTATION",
@@ -148,6 +167,7 @@ export function salesPdfData(
       paid: invoice.status !== InvoiceStatus.Cancelled && invoice.paid,
       ...invoicePdfAmounts(invoice),
       settlements: invoice.settlements,
+      advanceApplied: (invoice.advanceAppliedMinor ?? 0) / 100,
     },
     settings,
     docTypeLabel: "INVOICE",

@@ -28,6 +28,7 @@ import {
 } from "$lib/server/sales/defaults.js";
 import { isMoneyPotAccount } from "$lib/server/ledger/account-type.js";
 import { can } from "$lib/server/permissions.js";
+import { isReceiptLetterheadInUse } from "$lib/server/application/payment-receipts.js";
 import {
   auditProviders,
   auditSettings,
@@ -131,7 +132,10 @@ async function applyCompanyImage(change: CompanyImageChange, key: string) {
   } else if (oldPath) {
     setSetting(db, key, "");
   }
-  if (oldPath) deleteFile(oldPath);
+  if (
+    oldPath &&
+    (key !== SETTING_KEYS.companyLetterheadPath || !isReceiptLetterheadInUse(db, oldPath))
+  ) deleteFile(oldPath);
 }
 
 /**

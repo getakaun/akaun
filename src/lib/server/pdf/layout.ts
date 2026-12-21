@@ -1,5 +1,5 @@
 import { currencyDecimals } from "$lib/currency.js";
-import type { StatusStamp } from "$lib/pdf/render-types.js";
+import type { ReceiptDetails, StatusStamp } from "$lib/pdf/render-types.js";
 
 export const PT_PER_MM = 2.8346; // points per millimetre
 
@@ -72,6 +72,21 @@ export function fmtDate(iso: string | null | undefined): string {
     "December",
   ];
   return `${parseInt(d)} ${months[parseInt(m) - 1]} ${y}`;
+}
+
+export function receiptDetailRows(receipt: ReceiptDetails): [string, string][] {
+  const rows: [string, string][] = [
+    ["Payment date", fmtDate(receipt.paymentDate)],
+    ["Payment method", cleanText(receipt.method)],
+  ];
+  if (receipt.quotationNumber)
+    rows.push(["Quotation", cleanText(receipt.quotationNumber)]);
+  if (receipt.invoiceNumbers.length)
+    rows.push([
+      "Invoices at issue",
+      receipt.invoiceNumbers.map(cleanText).join(", "),
+    ]);
+  return rows;
 }
 
 /**

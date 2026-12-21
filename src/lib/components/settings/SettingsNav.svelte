@@ -5,6 +5,7 @@
     | "books"
     | "intelligence"
     | "templates"
+    | "payment-schedules"
     | "advanced"
     | "tax"
     | "authentication";
@@ -45,15 +46,16 @@
       ? [
           { id: "intelligence" as const, label: "Intelligence" },
           { id: "templates" as const, label: "Templates" },
-          { id: "advanced" as const, label: "Advanced" },
         ]
       : []),
+    ...(canManageSettings ? [{ id: "payment-schedules" as const, label: "Payment schedules" }] : []),
+    ...(canSeeSettings ? [{ id: "advanced" as const, label: "Advanced" }] : []),
   ]);
 </script>
 
 <nav class="set-nav" aria-label="Settings">
   {#each tabs as tab (tab.id)}
-    {#if onselect && tab.id !== "tax" && tab.id !== "authentication"}
+    {#if onselect && tab.id !== "tax" && tab.id !== "authentication" && tab.id !== "payment-schedules"}
       <button
         type="button"
         class="set-nav-item"
@@ -71,7 +73,9 @@
             ? "/(app)/settings/tax"
             : tab.id === "authentication"
               ? "/(app)/settings/authentication"
-              : `/(app)/settings?tab=${tab.id}`,
+              : tab.id === "payment-schedules"
+                ? "/(app)/settings/payment-schedules"
+                : `/(app)/settings?tab=${tab.id}`,
         )}>{tab.label}</a
       >
     {/if}

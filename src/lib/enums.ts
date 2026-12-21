@@ -409,6 +409,7 @@ export const DefaultAccountPurpose = {
   EverydayTransaction: 6,
   UncategorisedIncome: 7,
   ReimbursementsPayable: 8,
+  CustomerAdvances: 9,
 } as const;
 
 // A kind belongs to one *event* on one date. It carries intent the movements
@@ -566,6 +567,7 @@ export const DefaultAccountPurposeLabels: Record<number, string> = {
   [DefaultAccountPurpose.EverydayTransaction]: "everyday_transaction",
   [DefaultAccountPurpose.UncategorisedIncome]: "uncategorised_income",
   [DefaultAccountPurpose.ReimbursementsPayable]: "reimbursements_payable",
+  [DefaultAccountPurpose.CustomerAdvances]: "customer_advances",
 };
 
 export const DefaultAccountPurposeDisplayLabels: Record<number, string> = {
@@ -577,6 +579,7 @@ export const DefaultAccountPurposeDisplayLabels: Record<number, string> = {
   [DefaultAccountPurpose.EverydayTransaction]: "Default transaction account",
   [DefaultAccountPurpose.UncategorisedIncome]: "Uncategorised income",
   [DefaultAccountPurpose.ReimbursementsPayable]: "Reimbursements payable",
+  [DefaultAccountPurpose.CustomerAdvances]: "Customer advances",
 };
 
 export const DefaultAccountPurposeTypes: Record<
@@ -591,6 +594,7 @@ export const DefaultAccountPurposeTypes: Record<
   [DefaultAccountPurpose.EverydayTransaction]: AccountType.Asset,
   [DefaultAccountPurpose.UncategorisedIncome]: AccountType.Revenue,
   [DefaultAccountPurpose.ReimbursementsPayable]: AccountType.Liability,
+  [DefaultAccountPurpose.CustomerAdvances]: AccountType.Liability,
 };
 
 export const LedgerRecordKindLabels: Record<number, string> = {

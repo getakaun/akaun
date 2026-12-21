@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { paymentSchedule, scheduleAmounts } from '$lib/sales/deposit-terms.js';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -18,9 +19,11 @@
 	import DetailPage from '$lib/components/ui/DetailPage.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import StatusBadge from '$lib/components/ui/StatusBadge.svelte';
+	import ListExpand, { visibleItems } from '$lib/components/ui/ListExpand.svelte';
 	import AuditTrail from '$lib/components/ui/AuditTrail.svelte';
 	import SalesDocForm from '$lib/components/sales/SalesDocForm.svelte';
 	import SalesDocLines from '$lib/components/sales/SalesDocLines.svelte';
+	import PaymentScheduleTable from '$lib/components/sales/PaymentScheduleTable.svelte';
 	import { mainCurrency, mainCurrencySymbol } from '$lib/currency-state.svelte.js';
 	import { formatCurrencyAmount } from '$lib/currency.js';
 	import { formatDate, formatMoney } from '$lib/format.js';
@@ -40,6 +43,17 @@
 	type Quotation = typeof data.quotation;
 
 	let quotation = $derived<Quotation>(data.quotation);
+
+	let advancesExpanded = $state(false);
+	const totalMinor = $derived(quotation.documentTotalMinor);
+	const proposedAmounts = $derived(quotation.depositTerms ? scheduleAmounts(totalMinor, quotation.depositTerms) : null);
+	const schedule = $derived(proposedAmounts?.ok ? proposedAmounts : null);
+	const depositRequired = $derived(schedule?.advanceMinor ?? 0);
+	const depositReceived = $derived(data.advances?.reduce((total, advance) => total + advance.receivedMinor - advance.refundedMinor, 0) ?? 0);
+
+	function paymentAmount(minor: number) {
+		return `${quotation.currency} ${formatCurrencyAmount(minor / 100, quotation.currency)}`;
+	}
 
 	let isEditing = $state(false);
 	let formRef = $state<{
@@ -77,7 +91,7 @@
 			? 'Converted quotations cannot be deleted'
 			: isSuperseded
 				? 'A quotation replaced by a revision is kept, so it cannot be deleted'
-				: undefined
+				: data.advanceLinked ? 'Kept with its linked customer advance history' : undefined
 	);
 
 	type StatusName = 'draft' | 'sent' | 'accepted' | 'declined';
@@ -247,6 +261,11 @@
 				<FileText size={14} /> {converting ? 'Converting…' : 'Convert'}
 			</button>
 		{/if}
+		{#if !isEditing && data.perms.recordAdvance && quotation.contactId &&
+			quotation.currency === data.bookCurrency && quotation.exchangeRate === 1 &&
+			(quotation.status === QuotationStatus.Accepted || quotation.status === QuotationStatus.Converted)}
+			<a class="sheet-btn" href={resolve(`/(app)/records/new/payment?advance=1&quote=${quotation.id}`)}>Record advance</a>
+		{/if}
 		{#if canEdit && !isEditing}
 			<button class="sheet-btn sheet-btn-primary" onclick={startEdit}>Edit</button>
 		{/if}
@@ -287,13 +306,58 @@
 				bind:error={saveError}
 				kind="quotation"
 				doc={quotation}
+				presets={data.presets}
+				canManagePresets={data.canManagePresets}
 			/>
 		{:else}
 			<SalesDocLines kind="quotation" doc={quotation} />
+			{#if schedule && quotation.depositTerms}
+				<section class="detail-card">
+					<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
+					{#if paymentSchedule(quotation.depositTerms).presetName}
+						<p class="field-hint">{paymentSchedule(quotation.depositTerms).presetName}</p>
+					{/if}
+					<PaymentScheduleTable terms={quotation.depositTerms} currency={quotation.currency} amounts={schedule} />
+				</section>
+			{/if}
 		{/if}
 	{/snippet}
 
 	{#snippet rail()}
+		{#if data.advances && (data.advances.length || (quotation.depositTerms &&
+			(quotation.status === QuotationStatus.Accepted || quotation.status === QuotationStatus.Converted)))}
+			<section class="detail-card">
+				<div class="detail-card-head"><span class="detail-card-title">Customer advances</span></div>
+				<div class="detail-list">
+					<div class="detail-row"><span class="detail-key">Net received</span>
+						<span class="detail-val num text-right">{paymentAmount(depositReceived)}</span></div>
+					{#if depositRequired > 0 && depositReceived !== depositRequired}
+						<div class="detail-row"><span class="detail-key">{depositReceived < depositRequired ? 'Advance shortfall' : 'Advance excess'}</span>
+							<span class="detail-val num text-right">{paymentAmount(Math.abs(depositRequired - depositReceived))}</span></div>
+					{/if}
+					{#if !isConverted}
+						<div class="detail-row"><span class="detail-key">Remaining on quote</span>
+							<span class="detail-val num strong text-right">{paymentAmount(Math.max(0, totalMinor - depositReceived))}</span></div>
+					{/if}
+				</div>
+				{#if data.advances.length}
+					<div class="mt-3 grid gap-2">
+						{#each visibleItems(data.advances, advancesExpanded) as advance (advance.recordId)}
+							<button type="button" class="related-link ob-card"
+								onclick={() => goto(resolve('/(app)/records/[id]', { id: String(advance.recordId) }))}>
+								<span class="ob-main">
+									<span class="ob-title">{advance.number ?? 'Customer advance'}</span>
+									<span class="ob-sub">{formatDate(advance.date)} · {paymentAmount(advance.unappliedMinor)} available</span>
+								</span>
+								<ChevronRight size={14} color="var(--muted-foreground)" />
+							</button>
+						{/each}
+					</div>
+					<ListExpand total={data.advances.length} bind:expanded={advancesExpanded} />
+				{/if}
+			</section>
+		{/if}
+
 		{#if quotation.supersededBy}
 			<section class="detail-card">
 				<div class="detail-card-head"><span class="detail-card-title">Replaced by</span></div>

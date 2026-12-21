@@ -1,3 +1,12 @@
+import { addDaysISO } from "$lib/local-date.js";
+import { eq } from "drizzle-orm";
+import { customerAdvanceEntries } from "../db/schema.js";
+import { LedgerRecordKind } from "$lib/enums.js";
+import {
+  postAdvanceInTransaction,
+  receiveAdvanceSchema,
+  type AdvanceWriteRecord,
+} from "./customer-advances.js";
 import { withClosingRefusal } from "./closing-refusal.js";
 import { z } from "zod";
 import { DefaultAccountPurpose, StatementDirection } from "$lib/enums.js";
@@ -16,13 +25,13 @@ import {
   type TolerantSkipReason,
 } from "../services/reconciliation.js";
 import type { DeferredEmits } from "../services/ledger.js";
-import { getLine, getMovementCandidate } from "../queries/reconciliation.js";
+import { getLine, getMovementCandidate, listLineAllocations, listMovementCandidates } from "../queries/reconciliation.js";
 import { getRecord } from "../queries/ledger.js";
 import { listOutstanding } from "../queries/settlements.js";
 import { accountDefaultId } from "../services/account-defaults.js";
 import { canonicalAccountId } from "../queries/accounts.js";
 import { mainCurrencyCode } from "../currency/form.js";
-import { fromMinor } from "../ledger/money.js";
+import { fromMinor, toMinor } from "../ledger/money.js";
 import type { RecordView } from "../ledger/types.js";
 import type { ReconciliationAllocation } from "../reconciliation/types.js";
 import { runUnitOfWork } from "../unit-of-work.js";
@@ -300,6 +309,73 @@ const TRANSFER_FROM_LINE_PERMISSIONS: readonly LeafPermission[] = [
   "reconciliation.create",
   "records.create",
 ];
+
+export const advanceFromLineSchema = receiveAdvanceSchema.pick({
+  requestId: true,
+  contactId: true,
+  quoteId: true,
+  reference: true,
+  confirmQuoteOverage: true,
+}).extend({ requestId: z.string().min(1).max(110), confirmNew: z.boolean().default(false) });
+
+/** Use an untouched deposit line so one actual transfer keeps one payment identity. */
+export function createAdvanceFromLine(
+  ctx: AppContext,
+  lineId: number,
+  input: z.output<typeof advanceFromLineSchema>,
+): AppResult<AdvanceWriteRecord> {
+  const denied = requirePermissions(ctx, [
+    ...FROM_LINES_PERMISSIONS,
+    ...(input.quoteId ? ["quotations.read"] as const : []),
+  ]);
+  if (denied) return denied;
+  return withClosingRefusal(() => inUnitOfWork(ctx, false, (emits) => {
+    const { accountId, direction, lines: [entry] } = linesToRecord(ctx.db, [lineId], "a customer advance");
+    if (direction !== StatementDirection.In)
+      throw new Rollback(fail("REFUSED", "Choose an incoming bank transaction."));
+    const amountMinor = toMinor(entry.line.amount, 1);
+    const requestId = `advance-bank:${lineId}:${input.requestId}`;
+    const earlier = ctx.db.select().from(customerAdvanceEntries)
+      .where(eq(customerAdvanceEntries.requestId, requestId)).get();
+    if (earlier) {
+      const original = receiveAdvanceSchema.parse(JSON.parse(earlier.request));
+      const record = getRecord(ctx.db, earlier.recordId);
+      const bank = record?.movements.find((movement) => movement.accountId === accountId);
+      if (record && bank && record.voidedByRecordId === null && record.contactId === input.contactId &&
+          original.quoteId === input.quoteId && original.reference === input.reference &&
+          listLineAllocations(ctx.db, lineId).some((match) => match.movementId === bank.id))
+        return record;
+      throw new Rollback(fail("REFUSED", "This bank request was already used. Review the payment and its match."));
+    }
+    if (entry.matchCount > 0)
+      throw new Rollback(fail("REFUSED", "This transaction already has a match. Review the existing record."));
+    if (!input.confirmNew && listMovementCandidates(ctx.db, [accountId], addDaysISO(entry.line.date, -3), addDaysISO(entry.line.date, 3))
+      .some((candidate) => candidate.kind === LedgerRecordKind.Payment && candidate.amountMinor === amountMinor &&
+        toMinor(candidate.remainingAmount ?? 0, 1) >= amountMinor))
+      throw new Rollback(fail("CONFLICT", "A posted payment could match this line. Match it, or confirm this is a separate payment."));
+    const parsed = receiveAdvanceSchema.safeParse({
+      kind: "receipt",
+      requestId,
+      contactId: input.contactId,
+      quoteId: input.quoteId,
+      reference: input.reference,
+      amountMinor,
+      date: entry.line.date,
+      bankAccountId: accountId,
+      method: "Bank transfer",
+      confirmNew: true,
+      confirmQuoteOverage: input.confirmQuoteOverage,
+    });
+    if (!parsed.success) throw new Rollback(invalid(parsed.error));
+    const record = postAdvanceInTransaction(ctx, parsed.data, emits);
+    const movement = record.movements.find((item) => item.accountId === accountId)!;
+    matchLinesToNewMovement(ctx.db, actor(ctx), { ...movement, recordId: record.id },
+      [{ lineId, amountMinor }], emits);
+    const matched = getRecord(ctx.db, record.id)!;
+    return record.advanceWarning ? { ...matched, advanceWarning: record.advanceWarning } : matched;
+  }));
+}
+
 
 /** Finishes "Give this statement an account before recording …". */
 const RECORD_NAME: Record<RecordFromLinesKind, string> = {

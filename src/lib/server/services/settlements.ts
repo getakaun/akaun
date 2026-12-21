@@ -1,5 +1,6 @@
 import { isAdvanceMovement } from "../queries/customer-advances.js";
 import { and, eq, inArray } from "drizzle-orm";
+import { payrollSettlementProvenance } from "../payroll-ownership.js";
 import {
   ledgerMovements,
   ledgerRecords,
@@ -99,28 +100,45 @@ export function createSettlements(
   )
     return { ok: false, reason: VOIDED_RECORD_REASON };
 
-  if (advanceAccountId === undefined &&
-      isAdvanceMovement(db, [paymentMovementId, ...allocations.map((entry) => entry.owedMovementId)]))
-    return { ok: false, reason: "Use the customer advance action to apply or refund these funds." };
+  if (
+    advanceAccountId === undefined &&
+    isAdvanceMovement(db, [
+      paymentMovementId,
+      ...allocations.map((entry) => entry.owedMovementId),
+    ])
+  )
+    return {
+      ok: false,
+      reason: "Use the customer advance action to apply or refund these funds.",
+    };
 
-  const receivable = requireAccountDefault(
+  const payroll = payrollSettlementProvenance(
     db,
-    DefaultAccountPurpose.Receivable,
+    paymentMovementId,
+    allocations.map((a) => a.owedMovementId),
   );
+  const receivable = payroll
+    ? { ok: true as const, value: -1 }
+    : requireAccountDefault(db, DefaultAccountPurpose.Receivable);
   if (!receivable.ok && advanceAccountId === undefined) return receivable;
-  const payable = requireAccountDefault(db, DefaultAccountPurpose.Payable);
+  const payable = payroll
+    ? { ok: true as const, value: -1 }
+    : requireAccountDefault(db, DefaultAccountPurpose.Payable);
   if (!payable.ok && advanceAccountId === undefined) return payable;
   const reimbursementPayable = requireAccountDefault(
     db,
     DefaultAccountPurpose.ReimbursementsPayable,
   );
   if (
-    advanceAccountId !== undefined ? payment.accountId !== advanceAccountId :
-      settlementDirectionForAccount(payment.accountId, {
-        receivableAccountId: receivable.ok ? receivable.value : 0,
-        payableAccountId: payable.ok ? payable.value : 0,
-      }) === null &&
-      (!reimbursementPayable.ok || payment.accountId !== reimbursementPayable.value)
+    !payroll &&
+    (advanceAccountId !== undefined
+      ? payment.accountId !== advanceAccountId
+      : settlementDirectionForAccount(payment.accountId, {
+          receivableAccountId: receivable.ok ? receivable.value : 0,
+          payableAccountId: payable.ok ? payable.value : 0,
+        }) === null &&
+        (!reimbursementPayable.ok ||
+          payment.accountId !== reimbursementPayable.value))
   ) {
     return {
       ok: false,
@@ -157,7 +175,9 @@ export function createSettlements(
     // Other named payments cover their own contact's items. Contactless batches trust
     // each settlement to carry its own attribution — but every item it covers
     // must still belong to someone; nothing here settles an unowned side.
-    if (payment.contactId !== null) {
+    if (payroll) {
+      // Payee identity comes from private obligation/payment ownership rows.
+    } else if (payment.contactId !== null) {
       const owedRecordId = recordIdsForSettlement(
         db,
         allocation.owedMovementId,
@@ -169,7 +189,9 @@ export function createSettlements(
         .where(eq(ledgerRecords.id, owedRecordId))
         .get();
       const reimbursement =
-        advanceAccountId === undefined && payable.ok && payment.accountId === payable.value &&
+        advanceAccountId === undefined &&
+        payable.ok &&
+        payment.accountId === payable.value &&
         payment.amountMinor > 0 &&
         owed.amountMinor < 0 &&
         owedRecord?.kind === LedgerRecordKind.Expense &&
@@ -299,8 +321,14 @@ export function undoSettlement(
     return { ok: false, reason: "That settlement has already been undone." };
   }
 
-  if (!advanceReversal && isAdvanceMovement(db, [existing.paymentMovementId, existing.owedMovementId]))
-    return { ok: false, reason: "Reverse the customer advance application or refund as a whole." };
+  if (
+    !advanceReversal &&
+    isAdvanceMovement(db, [existing.paymentMovementId, existing.owedMovementId])
+  )
+    return {
+      ok: false,
+      reason: "Reverse the customer advance application or refund as a whole.",
+    };
 
   const sourceId = recordIdsForSettlement(
     db,

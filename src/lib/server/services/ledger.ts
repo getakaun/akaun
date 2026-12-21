@@ -1,4 +1,5 @@
 import { advanceEntry } from "../queries/customer-advances.js";
+import { payrollRecordReason } from "../payroll-ownership.js";
 import { depreciationRecordReason } from "../queries/depreciation.js";
 import { ExpenseTaxError } from "../queries/expense-tax.js";
 import { assetRecordDeletionReason } from "../queries/fixed-assets.js";
@@ -213,12 +214,20 @@ export type DeferredEmits = (() => void)[];
 export function createRecord(
   ...args: Parameters<typeof createRecordInTransaction>
 ): Refusable<RecordView> {
-  const [db, actingUserId, data, deferredEmits, auditUserId, advancePosting] = args;
+  const [db, actingUserId, data, deferredEmits, auditUserId, advancePosting] =
+    args;
   const pending: DeferredEmits = [];
   try {
     const result = db.transaction(
       (tx) =>
-        createRecordInTransaction(tx, actingUserId, data, pending, auditUserId, advancePosting),
+        createRecordInTransaction(
+          tx,
+          actingUserId,
+          data,
+          pending,
+          auditUserId,
+          advancePosting,
+        ),
       { behavior: "immediate" },
     );
     if (result.ok) {
@@ -362,9 +371,18 @@ function createRecordInTransaction(
     context.value,
   );
   if (!built.ok) return built;
-  const advanceAccount = accountDefaultId(db, DefaultAccountPurpose.CustomerAdvances);
-  if (!advancePosting && built.value.some((movement) => movement.accountId === advanceAccount))
-    return { ok: false, reason: "Use the customer advance workflow to post to this account." };
+  const advanceAccount = accountDefaultId(
+    db,
+    DefaultAccountPurpose.CustomerAdvances,
+  );
+  if (
+    !advancePosting &&
+    built.value.some((movement) => movement.accountId === advanceAccount)
+  )
+    return {
+      ok: false,
+      reason: "Use the customer advance workflow to post to this account.",
+    };
 
   const row = insertRecord(
     db,
@@ -462,11 +480,25 @@ export function patchRecordInTransaction(
   taxReviewBatch?: { id: string; movementIds: number[] },
 ): Refusable<RecordView> {
   if (advanceEntry(db, id))
-    return { ok: false, reason: "Reverse the customer advance transaction to correct it." };
-  const issuedReceipt = db.select({ id: paymentReceipts.recordId }).from(paymentReceipts)
-    .where(eq(paymentReceipts.recordId, id)).get();
+    return {
+      ok: false,
+      reason: "Reverse the customer advance transaction to correct it.",
+    };
+  const issuedReceipt = db
+    .select({ id: paymentReceipts.recordId })
+    .from(paymentReceipts)
+    .where(eq(paymentReceipts.recordId, id))
+    .get();
   if (issuedReceipt)
-    return { ok: false, reason: "Void this payment to correct a payment with an issued receipt." };
+    return {
+      ok: false,
+      reason: "Void this payment to correct a payment with an issued receipt.",
+    };
+  const payrollReason = payrollRecordReason(db, id);
+  const taxOnly = Object.entries(patch).every(
+    ([key, value]) => value === undefined || key === "taxOverrides",
+  );
+  if (payrollReason && !taxOnly) return { ok: false, reason: payrollReason };
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return { ok: false, reason: depreciationReason };
   if (
@@ -661,9 +693,15 @@ export function patchRecordInTransaction(
       context.value,
     );
     if (!built.ok) return built;
-    const advanceAccount = accountDefaultId(db, DefaultAccountPurpose.CustomerAdvances);
+    const advanceAccount = accountDefaultId(
+      db,
+      DefaultAccountPurpose.CustomerAdvances,
+    );
     if (built.value.some((movement) => movement.accountId === advanceAccount))
-      return { ok: false, reason: "Use the customer advance workflow to post to this account." };
+      return {
+        ok: false,
+        reason: "Use the customer advance workflow to post to this account.",
+      };
 
     movements = built.value;
   } else if (
@@ -1039,9 +1077,20 @@ function removeRecordInTransaction(
   actingUserId: number,
   opts: { allowReadOnlyKind?: boolean; deferredEmits?: DeferredEmits } = {},
 ): Refusable<null> {
-  if (advanceEntry(db, id) || db.select({ id: paymentReceipts.recordId }).from(paymentReceipts)
-    .where(eq(paymentReceipts.recordId, id)).get())
-    return { ok: false, reason: "Void or reverse this payment to keep its history." };
+  if (
+    advanceEntry(db, id) ||
+    db
+      .select({ id: paymentReceipts.recordId })
+      .from(paymentReceipts)
+      .where(eq(paymentReceipts.recordId, id))
+      .get()
+  )
+    return {
+      ok: false,
+      reason: "Void or reverse this payment to keep its history.",
+    };
+  const payrollReason = payrollRecordReason(db, id);
+  if (payrollReason) return { ok: false, reason: payrollReason };
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return { ok: false, reason: depreciationReason };
   if (
@@ -1119,6 +1168,8 @@ export function voidRefusal(
 ): string | null {
   if (managedVoid !== "customer-advance" && advanceEntry(db, id))
     return "Reverse this transaction through the customer advance workflow.";
+  const payrollReason = payrollRecordReason(db, id);
+  if (payrollReason) return payrollReason;
   const depreciationReason = depreciationRecordReason(db, id);
   if (depreciationReason) return depreciationReason;
   const existing = getRecord(db, id);
@@ -1135,7 +1186,10 @@ export function voidRefusal(
       .get()
   )
     return "Reimbursement transfer entries are read-only. Correct the reimbursement payment instead.";
-  if (existing.kind === LedgerRecordKind.InvoiceIssue && managedVoid !== "invoice")
+  if (
+    existing.kind === LedgerRecordKind.InvoiceIssue &&
+    managedVoid !== "invoice"
+  )
     return "This record was created by issuing an invoice. Void the invoice instead.";
   if (existing.kind === LedgerRecordKind.OpeningBalance)
     return "Change the opening balance from its account instead.";

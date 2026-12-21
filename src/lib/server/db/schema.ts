@@ -15,6 +15,11 @@ import type { ExpenseTaxSnapshot, TaxTreatment } from "$lib/expense-tax.js";
 import type { CapitalSchedule } from "$lib/capital-allowance.js";
 import type { TaxSourceSnapshot } from "$lib/tax-worksheet.js";
 import type { AssetSourceSnapshot } from "$lib/fixed-assets.js";
+import type {
+  PayrollDraft,
+  PayrollKind,
+  PayrollSnapshot,
+} from "$lib/payroll.js";
 
 export const users = sqliteTable("users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -407,6 +412,7 @@ export const SEQUENCE_DOCUMENT_TYPE = {
   quotation: 3,
   invoice: 4,
   receipt: 5,
+  payroll: 6,
 } as const;
 export type SequenceDocumentType = keyof typeof SEQUENCE_DOCUMENT_TYPE;
 export type SequenceDocumentTypeCode =
@@ -1925,3 +1931,114 @@ export type McpIdempotencyRow = typeof mcpIdempotency.$inferSelect;
 export type NewMcpIdempotencyRow = typeof mcpIdempotency.$inferInsert;
 export type RecordAttachmentRecord = typeof recordAttachments.$inferSelect;
 export type NewRecordAttachmentRecord = typeof recordAttachments.$inferInsert;
+
+// Private payroll documents. Accounting remains in movements and settlements.
+export const payrollControls = sqliteTable("payroll_controls", {
+  accountId: integer("account_id")
+    .primaryKey()
+    .references(() => accounts.id, { onDelete: "restrict" }),
+  kind: text("kind").notNull().$type<PayrollKind>(),
+});
+export const payrollMappings = sqliteTable("payroll_mappings", {
+  kind: text("kind").primaryKey().$type<PayrollKind>(),
+  expenseAccountId: integer("expense_account_id").references(
+    () => accounts.id,
+    { onDelete: "restrict" },
+  ),
+  liabilityAccountId: integer("liability_account_id")
+    .notNull()
+    .references(() => payrollControls.accountId, { onDelete: "restrict" }),
+  payeeContactId: integer("payee_contact_id").references(() => contacts.id, {
+    onDelete: "restrict",
+  }),
+});
+export const payrollDocuments = sqliteTable(
+  "payroll_documents",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    workerId: integer("worker_id")
+      .notNull()
+      .references(() => contacts.id, { onDelete: "restrict" }),
+    periodStart: text("period_start").notNull(),
+    periodEnd: text("period_end").notNull(),
+    draft: text("draft", { mode: "json" }).notNull().$type<PayrollDraft>(),
+    revision: integer("revision").notNull().default(1),
+    snapshot: text("snapshot", { mode: "json" }).$type<PayrollSnapshot>(),
+    reference: text("reference").unique(),
+    accrualRecordId: integer("accrual_record_id")
+      .unique()
+      .references(() => ledgerRecords.id, { onDelete: "restrict" }),
+    replacesId: integer("replaces_id").references(
+      (): AnySQLiteColumn => payrollDocuments.id,
+      { onDelete: "restrict" },
+    ),
+    approvalFingerprint: text("approval_fingerprint"),
+    approvedBy: integer("approved_by").references(() => users.id),
+    approvedAt: text("approved_at"),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    index("payroll_documents_worker_period_idx").on(
+      t.workerId,
+      t.periodStart,
+      t.periodEnd,
+    ),
+  ],
+);
+export const payrollObligations = sqliteTable(
+  "payroll_obligations",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    documentId: integer("document_id")
+      .notNull()
+      .references(() => payrollDocuments.id, { onDelete: "restrict" }),
+    movementId: integer("movement_id")
+      .notNull()
+      .unique()
+      .references(() => ledgerMovements.id, { onDelete: "restrict" }),
+    accountId: integer("account_id")
+      .notNull()
+      .references(() => payrollControls.accountId, { onDelete: "restrict" }),
+    kind: text("kind").notNull().$type<PayrollKind>(),
+    payeeContactId: integer("payee_contact_id")
+      .notNull()
+      .references(() => contacts.id, { onDelete: "restrict" }),
+  },
+  (t) => [index("payroll_obligations_document_idx").on(t.documentId)],
+);
+export const payrollPaymentRecords = sqliteTable(
+  "payroll_payment_records",
+  {
+    recordId: integer("record_id")
+      .primaryKey()
+      .references(() => ledgerRecords.id, { onDelete: "restrict" }),
+    payeeContactId: integer("payee_contact_id")
+      .notNull()
+      .references(() => contacts.id, { onDelete: "restrict" }),
+    operationKey: text("operation_key").notNull().unique(),
+    fingerprint: text("fingerprint").notNull(),
+  },
+  (t) => [index("payroll_payment_payee_idx").on(t.payeeContactId)],
+);
+export const payrollHistory = sqliteTable("payroll_history", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  documentId: integer("document_id").references(() => payrollDocuments.id, {
+    onDelete: "restrict",
+  }),
+  recordId: integer("record_id").references(() => ledgerRecords.id, {
+    onDelete: "restrict",
+  }),
+  action: text("action").notNull(),
+  reason: text("reason").notNull().default(""),
+  actorId: integer("actor_id")
+    .notNull()
+    .references(() => users.id),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});

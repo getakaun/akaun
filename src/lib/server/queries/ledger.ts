@@ -1,3 +1,8 @@
+import {
+  assertPayrollControlsWritable,
+  assertPayrollRecordWritable,
+  payrollControlIds,
+} from "../payroll-ownership.js";
 import { DEPRECIATION_RECORD_REASON } from "./depreciation.js";
 import {
   activeAllocation,
@@ -274,6 +279,7 @@ export function setExtractedText(
   recordId: number,
   text: string | null,
 ): void {
+  assertPayrollRecordWritable(db, recordId);
   db.transaction(
     (transaction) => {
       const tx = transaction as unknown as LedgerDb;
@@ -452,6 +458,7 @@ function deriveFor(db: LedgerDb, recordIds: number[]): DerivedState {
       .all()
       .map((row) => row.id),
   );
+  for (const id of payrollControlIds(db)) owedAccountIds.add(id);
   const settled = settledByMovement(db, movementIds);
   const matched = matchedMovements(db, movementIds);
   const allocated = allocatedByMovement(db, movementIds);
@@ -1399,6 +1406,10 @@ export function insertRecord(
   return db.transaction(
     (transaction) => {
       const tx = transaction as unknown as LedgerDb;
+      assertPayrollControlsWritable(
+        tx,
+        movements.map((m) => m.accountId),
+      );
       assertDatesOpen(tx, [data.date]);
       const sequence = sequenceFor(data.kind);
       const recordNumber =
@@ -1486,6 +1497,18 @@ export function updateRecord(
         .get();
       if (!existing) return null;
 
+      const taxOnly =
+        !movements &&
+        Object.entries(patch).every(
+          ([key, value]) => value === undefined || key === "taxOverrides",
+        );
+      if (!taxOnly) assertPayrollRecordWritable(tx, id);
+      if (movements)
+        assertPayrollControlsWritable(
+          tx,
+          movements.map((m) => m.accountId),
+        );
+
       // Closed entries are immutable, including notes, labels and no-op saves.
       // Check both dates so moving a closed entry out (or an open entry in)
       // cannot bypass the boundary.
@@ -1551,6 +1574,7 @@ export function snapshotForAudit(
 }
 
 export function deleteRecord(db: LedgerDb, id: number): boolean {
+  assertPayrollRecordWritable(db, id);
   return db.transaction(
     (transaction) => {
       const tx = transaction as unknown as LedgerDb;
@@ -1753,6 +1777,7 @@ export function addAttachment(
   displayName: string,
   options: { groupDocument?: boolean } = {},
 ): RecordAttachmentRow {
+  assertPayrollRecordWritable(db, recordId);
   return db.transaction(
     (transaction) => {
       const tx = transaction as unknown as LedgerDb;

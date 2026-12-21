@@ -1,3 +1,7 @@
+import {
+  payrollContactReferenced,
+  PayrollOwnershipError,
+} from "../payroll-ownership.js";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type { LedgerDb } from "../ledger/types.js";
@@ -274,6 +278,7 @@ export function updateContact(
 
 /** Is this contact named by any record or document? Blocks hard delete (FR-009a). */
 export function isContactReferenced(db: Db, id: number): boolean {
+  if (payrollContactReferenced(db as LedgerDb, [id])) return true;
   const record = db
     .select({ id: ledgerRecords.id })
     .from(ledgerRecords)
@@ -568,6 +573,10 @@ export function mergeContacts(
 ) {
   return db.transaction(
     (tx) => {
+      if (payrollContactReferenced(tx as LedgerDb, [survivorId, ...loserIds]))
+        throw new PayrollOwnershipError(
+          "Payroll refers to this contact. Referenced payroll contacts cannot be merged.",
+        );
       const losers = loserIds.filter((id) => id !== survivorId);
       if (losers.length === 0) return getContact(tx, survivorId);
 

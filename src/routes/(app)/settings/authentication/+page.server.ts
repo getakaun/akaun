@@ -15,6 +15,7 @@ export const load: PageServerLoad = ({ locals }) => {
   if (!can(locals, "users.manage")) error(403);
   return {
     ...authenticationAdminView(db, process.env),
+    canManageSettings: can(locals, "settings.manage"),
     canReadTax: can(locals, "tax.read"),
     canSeeBooks: can(locals, "reports.read"),
   };
@@ -51,7 +52,7 @@ export const actions: Actions = {
             : current.stored.authority,
           clientId: oidcEnabled ? string("clientId") : current.stored.clientId,
           recoveryUserIds: form.getAll("recoveryUserId").map(Number),
-          additionalScopes: oidcEnabled
+          additionalScopes: jitEnabled
             ? string("additionalScopes")
             : current.stored.additionalScopes,
           jitEnabled,
@@ -66,7 +67,10 @@ export const actions: Actions = {
             : current.stored.groupsClaim,
           groupMappings: jitEnabled
             ? external.map((externalGroup, index) => ({
-                externalGroup,
+                externalGroup:
+                  typeof externalGroup === "string"
+                    ? externalGroup.trim()
+                    : externalGroup,
                 groupId: Number(groupIds[index]),
               }))
             : current.stored.groupMappings,

@@ -1,25 +1,21 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "./db/schema.js";
 import { auditLog } from "./db/schema.js";
 import { getAuditTrail, recordAudit, REDACTED } from "./audit.js";
 import { runInAuditScope, scopeFromLocals } from "./audit-context.js";
+import { auditFilterOptions, listAuditLog, parseAuditFilters } from "./audit-feed.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Db = any;
 
-let dir: string;
 let raw: Database;
 let db: Db;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "akaun-audit-"));
-  raw = new Database(join(dir, "test.db"));
+  raw = new Database(":memory:");
   raw.exec("PRAGMA foreign_keys = ON;");
   db = drizzle(raw, { schema });
   migrate(db, { migrationsFolder: "drizzle" });
@@ -36,7 +32,6 @@ beforeEach(() => {
 
 afterEach(() => {
   raw.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 const rows = () => db.select().from(auditLog).all();
@@ -167,11 +162,6 @@ describe("recordAudit", () => {
 });
 
 describe("the audit feed", () => {
-  // Imported here so the spec above stays about recordAudit alone.
-  async function feed() {
-    return await import("./audit-feed.js");
-  }
-
   function write(
     scope: ReturnType<typeof scopeFromLocals> | null,
     recordType: "contact" | "user" | "settings",
@@ -183,8 +173,7 @@ describe("the audit feed", () => {
     else run();
   }
 
-  it("filters by channel, token, app, type and request, newest first", async () => {
-    const { listAuditLog } = await feed();
+  it("filters by channel, token, app, type and request, newest first", () => {
     const pat = scopeFromLocals(
       { credential: { kind: "pat", tokenId: 5 } },
       null,
@@ -211,8 +200,7 @@ describe("the audit feed", () => {
     expect(ids({ recordTypes: ["contact"], recordId: "3" })).toEqual([5, 2, 1]);
   });
 
-  it("pages back by id and returns only newer entries after one", async () => {
-    const { listAuditLog } = await feed();
+  it("pages back by id and returns only newer entries after one", () => {
     for (let i = 0; i < 5; i += 1) write(null, "contact", 3);
     const first = listAuditLog(db, {}, { limit: 2 });
     expect(first.entries.map((e) => e.id)).toEqual([5, 4]);
@@ -226,8 +214,7 @@ describe("the audit feed", () => {
     );
   });
 
-  it("recovers a burst across every page without including older history", async () => {
-    const { listAuditLog } = await feed();
+  it("recovers a burst across every page without including older history", () => {
     write(null, "contact", 3);
     for (let i = 0; i < 125; i += 1) write(null, "contact", 3);
     const ids: number[] = [];
@@ -240,8 +227,7 @@ describe("the audit feed", () => {
     expect(ids).toEqual(Array.from({ length: 125 }, (_, i) => 126 - i));
   });
 
-  it("filters by date as instants, and reads filters from an address", async () => {
-    const { listAuditLog, parseAuditFilters } = await feed();
+  it("filters by date as instants, and reads filters from an address", () => {
     write(null, "contact", 3);
     raw.exec("UPDATE audit_log SET created_at = '2026-01-10 16:30:00'");
     // 00:30 on the 11th in UTC+8 is still the 10th in UTC.
@@ -261,8 +247,7 @@ describe("the audit feed", () => {
     ).toHaveLength(0);
   });
 
-  it("links to records that still exist, and not to deleted ones", async () => {
-    const { listAuditLog } = await feed();
+  it("links to records that still exist, and not to deleted ones", () => {
     write(null, "contact", 3);
     recordAudit(db, {
       recordType: "contact",
@@ -281,8 +266,7 @@ describe("the audit feed", () => {
     });
   });
 
-  it("uses the latest stored labels even when older names sort last", async () => {
-    const { auditFilterOptions } = await feed();
+  it("uses the latest stored labels even when older names sort last", () => {
     for (const name of ["Zoe", "Alice"]) {
       raw.exec(`UPDATE users SET name = '${name}';
         UPDATE personal_access_tokens SET name = '${name}';
@@ -311,8 +295,7 @@ describe("the audit feed", () => {
     });
   });
 
-  it("names the people, tokens and apps that appear, even once deleted", async () => {
-    const { auditFilterOptions } = await feed();
+  it("names the people, tokens and apps that appear, even once deleted", () => {
     write(
       scopeFromLocals({ credential: { kind: "pat", tokenId: 5 } }, null),
       "contact",

@@ -174,8 +174,10 @@ describe("get_books_overview", () => {
         limit: 200,
       });
       expect(listed.body.total).toBe(missing.count);
+      const records = listed.body.records ?? [];
+      expect(records).toHaveLength(missing.count);
       expect(
-        listed.body.records.every(
+        records.every(
           (r: { kind: string; files: number }) =>
             r.kind === "expense" && r.files === 0,
         ),

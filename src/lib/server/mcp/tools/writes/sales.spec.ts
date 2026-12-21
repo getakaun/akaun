@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { eq } from "drizzle-orm";
+import { addDaysISO, localToday } from "$lib/local-date.js";
 import { contacts } from "../../../db/schema.js";
 import { buildEvalBook, type EvalBook } from "../../__fixtures__/eval-book.js";
 import { createServerV2 } from "../../registry.js";
@@ -337,7 +338,10 @@ describe("change_sales_documents", () => {
     "issues a draft invoice, keeps it sealed, then voids it with a reissue",
     async () => {
       const { book, create, change, replies } = await open();
-      const made = await create({ invoices: [draftInvoice(book)] });
+      const dueDate = addDaysISO(localToday(), 30);
+      const made = await create({
+        invoices: [draftInvoice(book, { due_date: dueDate })],
+      });
       const draft = made.body.items[0].invoice;
       const records = count(book, "ledger_records");
 

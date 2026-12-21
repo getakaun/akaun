@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { localToday } from "$lib/local-date.js";
 import { buildEvalBook, type EvalBook } from "../../__fixtures__/eval-book.js";
 import { createServerV2 } from "../../registry.js";
 import { patLocals } from "../../../tokens/pat.js";
@@ -21,7 +22,7 @@ import { salesReadTools } from "./sales.js";
 // preload to prove it:
 //   bun test --preload ./scripts/mcp-test-preload.ts src/lib/server/mcp/tools/reads/sales.spec.ts
 
-const TODAY = "2026-11-13";
+const TODAY = localToday();
 const SLOW = 60_000;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

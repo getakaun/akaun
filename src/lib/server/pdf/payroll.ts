@@ -97,8 +97,15 @@ export function payrollPdf(
     text(`Net wages: MYR ${formatMinor(snapshot.netMinor)}`);
     text(`Employer cost: MYR ${formatMinor(snapshot.employerCostMinor)}`);
     pdf.moveDown();
-    text(`Current payment view: ${document.state}`);
     const salary = document.obligations.find((o) => o.kind === "salary");
+    const salaryState = document.voided
+      ? "Voided"
+      : salary?.outstandingMinor === 0
+        ? "Paid"
+        : salary && salary.outstandingMinor < salary.amountMinor
+          ? "Part paid"
+          : "Unpaid";
+    text(`Current payment view: ${salaryState}`);
     text(
       `Wages outstanding: MYR ${formatMinor(salary?.outstandingMinor ?? 0)}`,
     );

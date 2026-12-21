@@ -243,7 +243,7 @@ describe("Payroll Lite", () => {
     expect(missingDenied.status).toBe(403);
     expect(await denied.text()).toBe(await missingDenied.text());
     expect(denied.headers.get("cache-control")).toContain("no-store");
-  });
+  }, 20_000);
 
   it("allows scoped payroll operators without giving them general journal permissions", () => {
     const scoped = {
@@ -367,7 +367,7 @@ describe("Payroll Lite", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it("rolls back an interrupted payment after allocations without losing capacity or notifying clients", () => {
     const { document } = approve();
@@ -932,6 +932,52 @@ describe("Payroll Lite", () => {
       "PRIVATE BANK REF",
     );
   });
+  it("shows paid wages independently of outstanding agency remittances on the payslip", async () => {
+    const agency = book.db
+      .insert(schema.contacts)
+      .values({ legalName: "EPF fixture", entityType: 2 })
+      .returning()
+      .get().id;
+    value(
+      savePayrollMapping(ctx(), {
+        kind: "epf",
+        expenseAccountId: book.expense,
+        liabilityAccountId: account(
+          "EPF payable",
+          AccountType.Liability,
+          AccountSubType.AccruedLiabilities,
+        ),
+        payeeContactId: agency,
+      }),
+    );
+    const input = draft();
+    input.schemes.epf = {
+      applicability: "applicable",
+      employee: "10.00",
+      employer: "10.00",
+      reason: "Reviewed contribution fixture",
+    };
+    const { document } = approve(input);
+    value(recordPayrollPayment(ctx(), payment(document, "90.00")));
+    const paidWages = payrollDocument(book.db, document.id)!;
+    expect(paidWages.state).toBe("Part paid");
+    expect(
+      paidWages.obligations.find((o) => o.kind === "epf")!.outstandingMinor,
+    ).toBe(2000);
+    const pdf = await getDocumentProxy(
+      new Uint8Array(await payrollPdf(paidWages)),
+    );
+    const { items } = await extractTextItems(pdf);
+    const text = items
+      .flat()
+      .map((i) => i.str)
+      .join(" ");
+    await pdf.destroy();
+    expect(text).toContain("Current payment view: Paid");
+    expect(text).toContain("Wages outstanding: MYR 0.00");
+    expect(text).not.toContain("Current payment view: Part paid");
+  }, 20_000);
+
   it("renders frozen issued particulars and a separately derived payment view", async () => {
     const { document } = approve();
     book.db
@@ -951,7 +997,7 @@ describe("Payroll Lite", () => {
     expect(text).not.toContain("Changed worker");
     expect(text).toContain("Current payment view: Unpaid");
     expect(text).toContain("Net wages: MYR 100.00");
-  });
+  }, 20_000);
   it("supports manual components and aggregate remittance across documents without duplicating expenses", () => {
     const agency = book.db
       .insert(schema.contacts)

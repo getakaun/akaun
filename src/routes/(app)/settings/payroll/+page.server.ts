@@ -46,7 +46,7 @@ function respond(
 }
 function optionalId(data: FormData, key: string) {
   const value = data.get(key);
-  return value ? Number(value) : null;
+  return value && value !== "none" ? Number(value) : null;
 }
 
 export const actions: Actions = {
@@ -79,7 +79,10 @@ export const actions: Actions = {
           requiredReview: data.has("requiredReview"),
           active: data.has("active"),
           expenseAccountId: optionalId(data, "expenseAccountId"),
-          remittanceKey: data.get("remittanceKey") || null,
+          remittanceKey:
+            data.get("remittanceKey") === "none"
+              ? null
+              : data.get("remittanceKey") || null,
         },
       ),
       "Pay item saved.",
@@ -91,7 +94,7 @@ export const actions: Actions = {
       result,
       result.ok && !result.value.added
         ? "Malaysia template already added."
-        : "Malaysia pay items added. Set their expense accounts and remittance groups before use.",
+        : "Malaysia template added. Assign its accounts and remittance groups before calculating payroll.",
     );
   },
 };

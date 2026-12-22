@@ -1,22 +1,36 @@
 <script lang="ts">
   import { enhance } from "$app/forms";
-  import type { SubmitFunction } from "@sveltejs/kit";
   import { resolve } from "$app/paths";
   import { Plus } from "@lucide/svelte";
+  import type { SubmitFunction } from "@sveltejs/kit";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
   import SettingsNav from "$lib/components/settings/SettingsNav.svelte";
+  import PayrollSelect from "$lib/components/payroll/PayrollSelect.svelte";
   import { AccountSubType, AccountType } from "$lib/enums.js";
   import {
     PAY_ITEM_LABELS,
     PAY_ITEM_TYPES,
     type PayItemType,
   } from "$lib/payroll.js";
+  import {
+    MALAYSIA_PAY_ITEMS,
+    isMalaysiaPayItem,
+  } from "$lib/payroll/malaysia.js";
   import type { ActionData, PageData } from "./$types.js";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
   type Item = PageData["items"][number];
   type Group = PageData["mappings"][number];
+  const option = (id: number | string, label: string) => ({
+    value: String(id),
+    label,
+  });
+  const none = option("none", "Choose later");
   const expenses = $derived(
-    data.accounts.filter((account) => account.type === AccountType.Expense),
+    data.accounts
+      .filter((account) => account.type === AccountType.Expense)
+      .map((account) => option(account.id, account.name)),
   );
   const liabilityTypes = new Set<number>([
     AccountSubType.AccruedLiabilities,
@@ -24,12 +38,17 @@
     AccountSubType.TaxPayable,
   ]);
   const liabilities = $derived(
-    data.accounts.filter(
-      (account) =>
-        account.type === AccountType.Liability &&
-        account.subType !== null &&
-        liabilityTypes.has(account.subType),
-    ),
+    data.accounts
+      .filter(
+        (account) =>
+          account.type === AccountType.Liability &&
+          account.subType !== null &&
+          liabilityTypes.has(account.subType),
+      )
+      .map((account) => option(account.id, account.name)),
+  );
+  const contacts = $derived(
+    data.payees.map((contact) => option(contact.id, contact.name)),
   );
   const salary = $derived(
     data.mappings.find((mapping) => mapping.kind === "salary"),
@@ -37,10 +56,20 @@
   const groups = $derived(
     data.mappings.filter((mapping) => mapping.kind !== "salary"),
   );
+  const groupOptions = $derived([
+    none,
+    ...groups.map((group) => option(group.kind, group.label || group.kind)),
+  ]);
+  const allTemplateItems = $derived(
+    MALAYSIA_PAY_ITEMS.every(({ id }) =>
+      data.items.some((item) => item.id === id),
+    ),
+  );
+  let editingGroup = $state<Group | null>();
+  let editingItem = $state<Item | null>();
   let newType = $state<PayItemType>("earning");
-  let addGroup = $state(false);
-  let addItem = $state(false);
   let pending = $state(false);
+
   function save(onSuccess?: () => void): SubmitFunction {
     return ({ cancel }) => {
       if (pending) {
@@ -58,150 +87,27 @@
       };
     };
   }
+
+  function itemSummary(item: Item) {
+    const group = groups.find((group) => group.kind === item.remittanceKey);
+    const needsAccount = item.type !== "deduction" && !item.expenseAccountId;
+    const needsGroup = item.type !== "earning" && !group;
+    const status = !item.active
+      ? "Archived"
+      : needsAccount || needsGroup
+        ? "Needs setup"
+        : group?.label;
+    return [
+      PAY_ITEM_LABELS[item.type],
+      status,
+      isMalaysiaPayItem(item.id) ? "Malaysia" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
 </script>
 
 <svelte:head><title>Payroll settings - Akaun</title></svelte:head>
-
-{#snippet mappingFields(group: Group | undefined, wages = false)}
-  <form
-    method="POST"
-    action="?/mapping"
-    use:enhance={save(!wages && !group ? () => (addGroup = false) : undefined)}
-    class="configuration-form"
-  >
-    <input
-      type="hidden"
-      name="kind"
-      value={wages ? "salary" : (group?.kind ?? "")}
-    />
-    {#if wages}
-      <label class="field"
-        ><span class="field-label">Wage expense</span><select
-          class="form-input"
-          name="expenseAccountId"
-          value={group?.expenseAccountId ?? ""}
-          required
-          ><option value="">Choose an account</option
-          >{#each expenses as account (account.id)}<option value={account.id}
-              >{account.name}</option
-            >{/each}</select
-        ></label
-      >
-    {:else}
-      <label class="field"
-        ><span class="field-label">Group name</span><input
-          class="form-input"
-          name="label"
-          value={group?.label ?? ""}
-          maxlength="100"
-          placeholder="e.g. Pension fund"
-          required
-        /></label
-      >
-    {/if}
-    <label class="field"
-      ><span class="field-label">Liability account</span><select
-        class="form-input"
-        name="liabilityAccountId"
-        value={group?.liabilityAccountId ?? ""}
-        required
-        ><option value="">Choose an account</option
-        >{#each liabilities as account (account.id)}<option value={account.id}
-            >{account.name}</option
-          >{/each}</select
-      ></label
-    >
-    {#if !wages}
-      <label class="field"
-        ><span class="field-label">Recipient</span><select
-          class="form-input"
-          name="payeeContactId"
-          value={group?.payeeContactId ?? ""}
-          required
-          ><option value="">Choose a contact</option
-          >{#each data.payees as contact (contact.id)}<option value={contact.id}
-              >{contact.name}</option
-            >{/each}</select
-        ></label
-      >
-    {/if}
-    <button class="btn-primary btn-sm" disabled={pending}
-      >{wages ? "Save wage accounts" : "Save remittance group"}</button
-    >
-  </form>
-{/snippet}
-
-{#snippet itemFields(item: Item | undefined)}
-  {@const type = item?.type ?? newType}
-  <form
-    method="POST"
-    action="?/item"
-    use:enhance={save(!item ? () => (addItem = false) : undefined)}
-    class="configuration-form"
-  >
-    <input type="hidden" name="id" value={item?.id ?? ""} />
-    <label class="field"
-      ><span class="field-label">Name</span><input
-        class="form-input"
-        name="name"
-        value={item?.name ?? ""}
-        maxlength="100"
-        required
-      /></label
-    >
-    {#if item}<input type="hidden" name="type" value={item.type} />{:else}
-      <label class="field"
-        ><span class="field-label">Type</span><select
-          class="form-input"
-          name="type"
-          bind:value={newType}
-          >{#each PAY_ITEM_TYPES as option (option)}<option value={option}
-              >{PAY_ITEM_LABELS[option]}</option
-            >{/each}</select
-        ></label
-      >
-    {/if}
-    {#if type !== "deduction"}
-      <label class="field"
-        ><span class="field-label">Expense account</span><select
-          class="form-input"
-          name="expenseAccountId"
-          value={item?.expenseAccountId ?? ""}
-          ><option value="">Choose before use</option
-          >{#each expenses as account (account.id)}<option value={account.id}
-              >{account.name}</option
-            >{/each}</select
-        ></label
-      >
-    {/if}
-    {#if type !== "earning"}
-      <label class="field"
-        ><span class="field-label">Remittance group</span><select
-          class="form-input"
-          name="remittanceKey"
-          value={item?.remittanceKey ?? ""}
-          ><option value="">Choose before use</option
-          >{#each groups as group (group.kind)}<option value={group.kind}
-              >{group.label || group.kind}</option
-            >{/each}</select
-        ></label
-      >
-    {/if}
-    <div class="item-options">
-      <label
-        ><input
-          type="checkbox"
-          name="requiredReview"
-          checked={item?.requiredReview ?? false}
-        /> Review on every draft</label
-      ><label
-        ><input type="checkbox" name="active" checked={item?.active ?? true} /> Available
-        on drafts</label
-      >
-    </div>
-    <button class="btn-primary btn-sm" disabled={pending}>Save pay item</button>
-  </form>
-{/snippet}
 
 <div class="screen">
   <header class="topbar">
@@ -209,7 +115,9 @@
       <h1 class="page-title">Settings</h1>
       <p class="page-sub">Configure your workspace</p>
     </div>
-    <a class="btn-outline btn-sm" href={resolve("/payroll")}>Open payroll</a>
+    <Button variant="outline" size="sm" href={resolve("/payroll")}
+      >Open payroll</Button
+    >
   </header>
   <div class="set-layout">
     <SettingsNav
@@ -222,125 +130,347 @@
     />
     <div class="set-content">
       {#if form?.error}<p role="alert" class="form-error">{form.error}</p>{/if}
-      {#if form?.message}<p role="status" class="field-hint">
+      {#if form?.message}<p role="status" class="set-section-sub">
           {form.message}
         </p>{/if}
+
       <section class="set-section">
         <div class="set-section-head">
           <h2 class="set-section-title">Wage accounts</h2>
           <p class="set-section-sub">
-            Post base pay to an expense account and net wages to a dedicated
-            liability account.
+            Choose where Akaun posts base pay and outstanding net wages.
           </p>
         </div>
-        {@render mappingFields(salary, true)}
+        <form method="POST" action="?/mapping" use:enhance={save()}>
+          <input type="hidden" name="kind" value="salary" />
+          <div class="set-rows">
+            <div class="set-row">
+              <label class="set-row-label" for="wage-expense"
+                >Wage expense</label
+              ><PayrollSelect
+                id="wage-expense"
+                label="Wage expense"
+                name="expenseAccountId"
+                options={expenses}
+                placeholder="Choose an expense account"
+                triggerClass="set-input-right set-input-wide"
+                value={salary?.expenseAccountId
+                  ? String(salary.expenseAccountId)
+                  : ""}
+                disabled={pending}
+              />
+            </div>
+            <div class="set-row">
+              <label class="set-row-label" for="wage-liability"
+                >Wages payable</label
+              ><PayrollSelect
+                id="wage-liability"
+                label="Wages payable"
+                name="liabilityAccountId"
+                options={liabilities}
+                placeholder="Choose a liability account"
+                triggerClass="set-input-right set-input-wide"
+                value={salary?.liabilityAccountId
+                  ? String(salary.liabilityAccountId)
+                  : ""}
+                disabled={pending}
+              />
+            </div>
+          </div>
+          <Button class="mt-4" size="sm" type="submit" disabled={pending}
+            >Save wage accounts</Button
+          >
+        </form>
       </section>
+
       <section class="set-section">
         <div class="set-section-head">
           <h2 class="set-section-title">Remittance groups</h2>
           <p class="set-section-sub">
-            Use one group for items owed to the same recipient. Choose a
-            dedicated liability account with no previous entries when creating a
-            group.
+            Map a recipient to a dedicated liability account. Employee and
+            employer shares can use the same group.
           </p>
         </div>
-        {#each groups as group (group.kind)}
-          <details class="setting-row">
-            <summary>{group.label || group.kind}</summary
-            >{@render mappingFields(group)}
-          </details>
-        {/each}
-        {#if addGroup}<div class="setting-row">
-            {@render mappingFields(undefined)}
-          </div>{/if}
-        <button
-          class="btn-outline btn-sm"
-          onclick={() => (addGroup = !addGroup)}
-          >{#if !addGroup}<Plus size={14} />{/if}{addGroup
-            ? "Close new group"
-            : "Add remittance group"}</button
-        >
+        {#if editingGroup !== undefined}
+          <form
+            method="POST"
+            action="?/mapping"
+            class="editor"
+            use:enhance={save(() => (editingGroup = undefined))}
+          >
+            <input type="hidden" name="kind" value={editingGroup?.kind ?? ""} />
+            <div class="field">
+              <label class="field-label" for="group-label">Group name</label
+              ><Input
+                id="group-label"
+                name="label"
+                value={editingGroup?.label ?? ""}
+                maxlength={100}
+                required
+              />
+            </div>
+            <div class="field">
+              <label class="field-label" for="group-liability"
+                >Liability account</label
+              ><PayrollSelect
+                id="group-liability"
+                label="Liability account"
+                name="liabilityAccountId"
+                options={liabilities}
+                placeholder="Choose an account"
+                value={editingGroup?.liabilityAccountId
+                  ? String(editingGroup.liabilityAccountId)
+                  : ""}
+                disabled={pending}
+              />
+            </div>
+            <div class="field">
+              <label class="field-label" for="group-recipient">Recipient</label
+              ><PayrollSelect
+                id="group-recipient"
+                label="Recipient"
+                name="payeeContactId"
+                options={contacts}
+                placeholder="Choose a contact"
+                value={editingGroup?.payeeContactId
+                  ? String(editingGroup.payeeContactId)
+                  : ""}
+                disabled={pending}
+              />
+            </div>
+            <div class="actions">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onclick={() => (editingGroup = undefined)}>Cancel</Button
+              ><Button type="submit" disabled={pending}
+                >Save remittance group</Button
+              >
+            </div>
+          </form>
+        {:else}
+          {#if groups.length}<ul class="set-rows">
+              {#each groups as group (group.kind)}
+                <li class="set-row">
+                  <div>
+                    <div class="set-row-label">{group.label || group.kind}</div>
+                    <p class="set-section-sub">
+                      {contacts.find(
+                        (c) => c.value === String(group.payeeContactId),
+                      )?.label ?? "Recipient unavailable"} · {liabilities.find(
+                        (a) => a.value === String(group.liabilityAccountId),
+                      )?.label ?? "Account unavailable"}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={"Edit " + (group.label || group.kind)}
+                    disabled={pending}
+                    onclick={() => (editingGroup = group)}>Edit</Button
+                  >
+                </li>
+              {/each}
+            </ul>{:else}<p class="set-section-sub">
+              No remittance groups yet.
+            </p>{/if}
+          <Button
+            class="mt-4"
+            size="sm"
+            disabled={pending}
+            onclick={() => (editingGroup = null)}
+            ><Plus size={15} /> Add remittance group</Button
+          >
+        {/if}
       </section>
+
       <section class="set-section">
         <div class="set-section-head">
           <h2 class="set-section-title">Pay items</h2>
           <p class="set-section-sub">
-            Define earnings, employee deductions and employer contributions.
-            Enter their amounts on each draft.
+            Configure earnings, deductions, and employer contributions.
           </p>
         </div>
-        {#each data.items as item (item.id)}
-          <details class="setting-row">
-            <summary
-              >{item.name}
-              <span class="field-hint"
-                >{PAY_ITEM_LABELS[item.type]}{item.active
-                  ? ""
-                  : " · Archived"}</span
-              ></summary
-            >{@render itemFields(item)}
-          </details>
-        {/each}
-        {#if addItem}<div class="setting-row">
-            {@render itemFields(undefined)}
-          </div>{/if}
-        <button class="btn-outline btn-sm" onclick={() => (addItem = !addItem)}
-          >{#if !addItem}<Plus size={14} />{/if}{addItem
-            ? "Close new item"
-            : "Add pay item"}</button
-        >
+        {#if editingItem !== undefined}
+          {@const type = editingItem?.type ?? newType}
+          <form
+            method="POST"
+            action="?/item"
+            class="editor"
+            use:enhance={save(() => (editingItem = undefined))}
+          >
+            <input type="hidden" name="id" value={editingItem?.id ?? ""} />
+            <div class="field">
+              <label class="field-label" for="item-name">Name</label><Input
+                id="item-name"
+                name="name"
+                value={editingItem?.name ?? ""}
+                maxlength={100}
+                required
+              />
+            </div>
+            {#if editingItem}<input
+                type="hidden"
+                name="type"
+                value={editingItem.type}
+              />{:else}
+              <div class="field">
+                <label class="field-label" for="item-type">Type</label
+                ><PayrollSelect
+                  id="item-type"
+                  label="Type"
+                  name="type"
+                  placeholder="Choose a type"
+                  value={newType}
+                  options={PAY_ITEM_TYPES.map((value) =>
+                    option(value, PAY_ITEM_LABELS[value]),
+                  )}
+                  onValueChange={(value) => (newType = value as PayItemType)}
+                  disabled={pending}
+                />
+              </div>
+            {/if}
+            {#if type !== "deduction"}<div class="field">
+                <label class="field-label" for="item-expense"
+                  >Expense account</label
+                ><PayrollSelect
+                  id="item-expense"
+                  label="Expense account"
+                  name="expenseAccountId"
+                  options={[none, ...expenses]}
+                  placeholder="Choose before use"
+                  value={editingItem?.expenseAccountId
+                    ? String(editingItem.expenseAccountId)
+                    : "none"}
+                  disabled={pending}
+                />
+              </div>{/if}
+            {#if type !== "earning"}<div class="field">
+                <label class="field-label" for="item-group"
+                  >Remittance group</label
+                ><PayrollSelect
+                  id="item-group"
+                  label="Remittance group"
+                  name="remittanceKey"
+                  options={groupOptions}
+                  placeholder="Choose before use"
+                  value={editingItem?.remittanceKey ?? "none"}
+                  disabled={pending}
+                />
+              </div>{/if}
+            <div class="item-options">
+              <label
+                ><input
+                  type="checkbox"
+                  name="requiredReview"
+                  checked={editingItem?.requiredReview ?? false}
+                /> Review on every draft</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  name="active"
+                  checked={editingItem?.active ?? true}
+                /> Available on drafts</label
+              >
+            </div>
+            <div class="actions">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onclick={() => (editingItem = undefined)}>Cancel</Button
+              ><Button type="submit" disabled={pending}>Save pay item</Button>
+            </div>
+          </form>
+        {:else}
+          {#if data.items.length}<ul class="set-rows">
+              {#each data.items as item (item.id)}
+                <li class="set-row">
+                  <div>
+                    <div class="set-row-label">{item.name}</div>
+                    <p class="set-section-sub">{itemSummary(item)}</p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={"Edit " +
+                      item.name +
+                      " " +
+                      PAY_ITEM_LABELS[item.type]}
+                    disabled={pending}
+                    onclick={() => (editingItem = item)}>Edit</Button
+                  >
+                </li>
+              {/each}
+            </ul>{:else}<p class="set-section-sub">No pay items yet.</p>{/if}
+          <Button
+            class="mt-4"
+            size="sm"
+            disabled={pending}
+            onclick={() => {
+              newType = "earning";
+              editingItem = null;
+            }}><Plus size={15} /> Add pay item</Button
+          >
+        {/if}
       </section>
+
       <section class="set-section">
         <div class="set-section-head">
           <h2 class="set-section-title">Malaysia template</h2>
           <p class="set-section-sub">
-            Add EPF, SOCSO, EIS and PCB items for manual entry. Choose their
-            accounts and recipients before use.
+            EPF, SOCSO, EIS and PCB can be calculated for eligible employees on
+            regular 2026 payroll. Assign the template items to the accounts and
+            recipients used by your business.
           </p>
         </div>
-        <form method="POST" action="?/malaysia" use:enhance={save()}>
-          <button class="btn-outline btn-sm" disabled={pending}
-            >Add Malaysia template</button
-          >
-        </form>
+        <div class="set-rows">
+          <div class="set-row">
+            <div>
+              <div class="set-row-label">Malaysia statutory pay items</div>
+              <p class="set-section-sub">
+                {allTemplateItems ? "Template added" : "Available to add"}
+              </p>
+            </div>
+            {#if !allTemplateItems}<form
+                method="POST"
+                action="?/malaysia"
+                use:enhance={save()}
+              >
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="submit"
+                  disabled={pending}>Add template</Button
+                >
+              </form>{/if}
+          </div>
+        </div>
       </section>
     </div>
   </div>
 </div>
 
 <style>
-  .configuration-form {
+  .editor {
     display: grid;
     gap: 12px;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
-    align-items: end;
-    margin-top: 12px;
   }
-  .configuration-form button {
-    justify-self: start;
-  }
-  .configuration-form .field {
+  .editor .field {
     margin: 0;
   }
-  .setting-row {
-    border-bottom: 1px solid var(--border);
-    padding: 12px 0;
-  }
-  .setting-row + button {
-    margin-top: 12px;
-  }
-  summary {
-    cursor: pointer;
-    font-weight: 500;
-  }
-  summary span {
-    margin-left: 6px;
-    font-weight: 400;
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
   }
   .item-options {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 12px;
   }
   .item-options input {
     accent-color: var(--primary);

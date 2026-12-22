@@ -9,6 +9,12 @@
     type PayrollDraft,
     type PayrollLine,
   } from "$lib/payroll.js";
+  import {
+    hasMalaysiaPayItems,
+    isMalaysiaPayItem,
+    malaysiaPayrollMonth,
+  } from "$lib/payroll/malaysia.js";
+  import PayrollSelect from "./PayrollSelect.svelte";
   import { parseMinor } from "$lib/money-input.js";
   import { AccountType, AccountSubType } from "$lib/enums.js";
   import { localToday } from "$lib/local-date.js";
@@ -40,6 +46,7 @@
   const money = formatMinorAmount;
   const today = localToday();
   function blank(): PayrollDraft {
+    const auto = hasMalaysiaPayItems(data.items) && malaysiaPayrollMonth(today);
     return {
       workerId: 0,
       periodStart: today,
@@ -48,8 +55,14 @@
       cutoffReviewed: false,
       gross: "",
       particulars: "",
+      malaysia: auto ? { confirmed: false } : undefined,
       items: data.items
-        .filter((item) => item.active && item.requiredReview)
+        .filter(
+          (item) =>
+            item.active &&
+            item.requiredReview &&
+            (!auto || !isMalaysiaPayItem(item.id)),
+        )
         .map((item) => blankItem(item.id)),
     };
   }
@@ -73,11 +86,35 @@
     untrack(() => copyDraft(initialDocument?.draft ?? blank())),
   );
   let draft = $state<PayrollDraft>(untrack(() => copyDraft(initialDraft)));
+  const malaysiaAvailable = $derived(hasMalaysiaPayItems(data.items));
+  const autoAllowedForMonth = $derived(
+    malaysiaAvailable && malaysiaPayrollMonth(draft.periodEnd),
+  );
+  function setMalaysiaMode(active: boolean) {
+    if (active) {
+      draft.malaysia = { confirmed: false };
+      draft.items = draft.items.filter(
+        (line) => !isMalaysiaPayItem(line.itemId),
+      );
+    } else {
+      draft.malaysia = undefined;
+      for (const item of data.items) {
+        if (
+          item.active &&
+          item.requiredReview &&
+          !draft.items.some((line) => line.itemId === item.id)
+        )
+          draft.items.push(blankItem(item.id));
+      }
+    }
+  }
   const itemById = $derived(new Map(data.items.map((item) => [item.id, item])));
   const addableItems = $derived(
     data.items.filter(
       (item) =>
-        item.active && !draft.items.some((line) => line.itemId === item.id),
+        item.active &&
+        (!draft.malaysia || !isMalaysiaPayItem(item.id)) &&
+        !draft.items.some((line) => line.itemId === item.id),
     ),
   );
   const draftTotals = $derived.by(() => {
@@ -373,7 +410,7 @@
       <ShieldCheck size={18} />
       <p>
         {draftMode
-          ? "Review the amounts and applicability of any required pay items. Enter amounts from your payroll calculation."
+          ? "Review the calculated amounts or enter reviewed amounts for manual payroll."
           : "Issued wage particulars are frozen. The payment view updates as completed transfers are recorded."}
       </p>
     </div>
@@ -495,27 +532,38 @@
                     })}
                   />
                   <div class="grid gap-3 md:grid-cols-2">
-                    <label class="field"
-                      >Payee<select
-                        class="form-input"
-                        bind:value={payeeContactId}
-                        required
-                        ><option value={0}>Choose payee</option
-                        >{#each payees as payee (payee.id)}<option
-                            value={payee.id}>{payee.name}</option
-                          >{/each}</select
-                      ></label
-                    ><label class="field"
-                      >Bank account<select
-                        class="form-input"
-                        bind:value={bankAccountId}
-                        required
-                        ><option value={0}>Choose bank</option
-                        >{#each banks as bank (bank.id)}<option value={bank.id}
-                            >{bank.name}</option
-                          >{/each}</select
-                      ></label
-                    >
+                    <div class="field">
+                      <label class="field-label" for="payroll-payee"
+                        >Payee</label
+                      ><PayrollSelect
+                        id="payroll-payee"
+                        label="Payee"
+                        placeholder="Choose payee"
+                        value={payeeContactId ? String(payeeContactId) : ""}
+                        options={payees.map((payee) => ({
+                          value: String(payee.id),
+                          label: payee.name,
+                        }))}
+                        onValueChange={(value) =>
+                          (payeeContactId = Number(value))}
+                      />
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="payroll-bank"
+                        >Bank account</label
+                      ><PayrollSelect
+                        id="payroll-bank"
+                        label="Bank account"
+                        placeholder="Choose bank"
+                        value={bankAccountId ? String(bankAccountId) : ""}
+                        options={banks.map((bank) => ({
+                          value: String(bank.id),
+                          label: bank.name,
+                        }))}
+                        onValueChange={(value) =>
+                          (bankAccountId = Number(value))}
+                      />
+                    </div>
                     <div class="field">
                       <span class="field-label" id="payment-date-label"
                         >Actual transfer date</span
@@ -688,17 +736,22 @@
                     rememberFilters(event.currentTarget.value, status)}
                 />
               </div>
-              <select
-                class="form-input status-filter"
-                aria-label="Filter payroll status"
-                bind:value={status}
-                onchange={(event) =>
-                  rememberFilters(search, event.currentTarget.value)}
-                ><option value="">All statuses</option
-                >{#each ["Draft", "Unpaid", "Part paid", "Paid", "Voided"] as state (state)}<option
-                    value={state}>{state}</option
-                  >{/each}</select
-              >
+              <PayrollSelect
+                label="Filter payroll status"
+                placeholder="All statuses"
+                triggerClass="status-filter"
+                value={status || "all"}
+                options={[
+                  { value: "all", label: "All statuses" },
+                  ...["Draft", "Unpaid", "Part paid", "Paid", "Voided"].map(
+                    (state) => ({ value: state, label: state }),
+                  ),
+                ]}
+                onValueChange={(value) => {
+                  status = value === "all" ? "" : value;
+                  rememberFilters(search, status);
+                }}
+              />
             </div>
             <div class="result-meta">
               <span
@@ -900,18 +953,26 @@
                 })}
               />
               <div class="grid gap-4 md:grid-cols-2">
-                <label class="field"
-                  >Employee
-                  <select
-                    class="form-input"
-                    bind:value={draft.workerId}
-                    required
-                    ><option value={0}>Choose employee</option
-                    >{#each data.workers as worker (worker.id)}<option
-                        value={worker.id}>{worker.name}</option
-                      >{/each}</select
+                <div class="field">
+                  <label class="field-label" for="payroll-worker"
+                    >Employee</label
                   >
-                </label>
+                  <PayrollSelect
+                    id="payroll-worker"
+                    label="Employee"
+                    placeholder="Choose employee"
+                    value={draft.workerId ? String(draft.workerId) : ""}
+                    disabled={!data.permissions.draft || saving}
+                    options={data.workers.map((worker) => ({
+                      value: String(worker.id),
+                      label: worker.name,
+                    }))}
+                    onValueChange={(value) => {
+                      draft.workerId = Number(value);
+                      if (draft.malaysia) draft.malaysia = { confirmed: false };
+                    }}
+                  />
+                </div>
                 <label class="field"
                   >Base wages (MYR)<input
                     class="form-input"
@@ -964,116 +1025,230 @@
                   placeholder="Required wage particulars and earning details"
                 ></textarea></label
               >
-              <div class="pay-items">
-                <div class="pay-items-heading">
-                  <h2>Pay items</h2>
-                  {#if addableItems.length && draft.items.length < MAX_PAY_ITEMS}
-                    <select
-                      class="form-input add-item"
-                      aria-label="Add pay item"
-                      value=""
-                      onchange={(event) => {
-                        const itemId = event.currentTarget.value;
-                        if (itemId) draft.items.push(blankItem(itemId));
-                        event.currentTarget.value = "";
-                      }}
+              {#if malaysiaAvailable || draft.malaysia}
+                <div class="statutory-inputs">
+                  <div class="field">
+                    <label for="payroll-mode" class="field-label"
+                      >Statutory calculation</label
                     >
-                      <option value="">Add pay item…</option>
-                      {#each addableItems as item (item.id)}<option
-                          value={item.id}
-                          >{item.name} · {PAY_ITEM_LABELS[item.type]}</option
-                        >{/each}
-                    </select>
+                    <PayrollSelect
+                      id="payroll-mode"
+                      label="Statutory calculation"
+                      placeholder="Choose calculation mode"
+                      value={draft.malaysia ? "auto" : "manual"}
+                      disabled={!data.permissions.draft || saving}
+                      options={[
+                        ...(autoAllowedForMonth || draft.malaysia
+                          ? [
+                              {
+                                value: "auto",
+                                label: "Automatic · Malaysia 2026",
+                              },
+                            ]
+                          : []),
+                        { value: "manual", label: "Manual amounts" },
+                      ]}
+                      onValueChange={(value) =>
+                        setMalaysiaMode(value === "auto")}
+                    />
+                    {#if !autoAllowedForMonth}<p class="field-hint">
+                        Automatic rules are available for 2026 pay months with
+                        the Malaysia template enabled.
+                      </p>{/if}
+                  </div>
+                  {#if draft.malaysia}
+                    <label class="flex items-start gap-2 field">
+                      <input
+                        class="payroll-check"
+                        type="checkbox"
+                        bind:checked={draft.malaysia.confirmed}
+                      />
+                      <span
+                        >Malaysian employee aged 18–59, with EPF Part A, SOCSO
+                        first category, EIS, and resident PCB Category 1
+                        (single, no dependants). This month is regular base pay
+                        only, paid in the same month.</span
+                      >
+                    </label>
+                    <p class="field-hint">
+                      Use manual amounts for SKBBK participants, prior-employer
+                      income, optional tax claims, zakat, special tax treatment,
+                      or additional remuneration.
+                    </p>
+                    {#if !draft.periodEnd.startsWith("2026-01") || draft.malaysia.opening}
+                      <label class="flex items-start gap-2 field">
+                        <input
+                          class="payroll-check"
+                          type="checkbox"
+                          checked={!!draft.malaysia.opening}
+                          onchange={(event) => {
+                            if (draft.malaysia)
+                              draft.malaysia.opening = event.currentTarget
+                                .checked
+                                ? { gross: "", epf: "", pcb: "" }
+                                : undefined;
+                          }}
+                        />
+                        <span
+                          >Enter PCB opening balances for earlier months</span
+                        >
+                      </label>
+                      {#if draft.malaysia.opening}
+                        <div class="grid gap-3 sm:grid-cols-3">
+                          <label class="field"
+                            >Prior gross pay<input
+                              class="form-input"
+                              inputmode="decimal"
+                              maxlength="30"
+                              bind:value={draft.malaysia.opening.gross}
+                            /></label
+                          >
+                          <label class="field"
+                            >Prior employee EPF<input
+                              class="form-input"
+                              inputmode="decimal"
+                              maxlength="30"
+                              bind:value={draft.malaysia.opening.epf}
+                            /></label
+                          >
+                          <label class="field"
+                            >Prior PCB<input
+                              class="form-input"
+                              inputmode="decimal"
+                              maxlength="30"
+                              bind:value={draft.malaysia.opening.pcb}
+                            /></label
+                          >
+                        </div>
+                        <p class="field-hint">
+                          Use this employer’s confirmed totals before this pay
+                          month. Enter zero if none.
+                        </p>
+                      {:else}
+                        <p class="field-hint">
+                          Akaun carries forward the previous automatic payroll
+                          when wages were paid in that month.
+                        </p>
+                      {/if}
+                    {/if}
+                    <p class="field-hint">
+                      EPF, SOCSO, EIS and PCB amounts appear in the approval
+                      review.
+                    </p>
                   {/if}
                 </div>
-                {#each draft.items as line, index (line.itemId)}
-                  {@const item = itemById.get(line.itemId)}
-                  {@const amount = parseMinor(line.amount)}
-                  <div class="pay-item-row">
-                    <div>
-                      <strong>{item?.name ?? "Unavailable item"}</strong>
-                      <p class="field-hint">
-                        {item
-                          ? PAY_ITEM_LABELS[item.type]
-                          : "Remove this item before approval."}{#if item && !item.active}
-                          · Archived{/if}
-                      </p>
-                    </div>
-                    <div class="pay-item-value">
-                      {#if line.assessment === "amount"}<input
-                          class="form-input"
-                          bind:value={line.amount}
-                          inputmode="decimal"
-                          maxlength="30"
-                          placeholder="0.00"
-                          aria-label={`Amount for ${item?.name ?? "pay item"} ${item ? PAY_ITEM_LABELS[item.type] : ""}`}
-                        />
-                      {:else}<span class="field-hint">Does not apply</span>{/if}
-                    </div>
-                    <div class="pay-item-actions">
-                      {#if item?.active && item.requiredReview}<button
-                          type="button"
-                          class="btn-outline btn-sm"
-                          onclick={() => {
-                            line.assessment =
-                              line.assessment === "amount"
-                                ? "not_applicable"
-                                : "amount";
-                            line.amount = "";
-                            line.reason = "";
-                          }}
-                          >{line.assessment === "amount"
-                            ? "Does not apply"
-                            : "Enter amount"}</button
-                        >
-                      {:else}<button
-                          type="button"
-                          class="btn-ghost btn-sm"
-                          onclick={() => draft.items.splice(index, 1)}
-                          aria-label={`Remove ${item?.name ?? "pay item"}`}
-                          >Remove</button
-                        >{/if}
-                    </div>
-                    {#if line.assessment === "not_applicable" || (amount.ok && amount.minor === 0)}
-                      <label class="field pay-item-reason"
-                        >Reason<input
-                          class="form-input"
-                          bind:value={line.reason}
-                          maxlength="500"
-                          placeholder="Explain why there is no amount"
-                        /></label
-                      >
+              {/if}
+              {#if !draft.malaysia || draft.items.length}
+                <div class="pay-items">
+                  <div class="pay-items-heading">
+                    <h2>Pay items</h2>
+                    {#if addableItems.length && draft.items.length < MAX_PAY_ITEMS}
+                      <PayrollSelect
+                        label="Add pay item"
+                        placeholder="Add pay item…"
+                        triggerClass="add-item"
+                        resetAfterPick
+                        disabled={!data.permissions.draft || saving}
+                        options={addableItems.map((item) => ({
+                          value: item.id,
+                          label: item.name + " · " + PAY_ITEM_LABELS[item.type],
+                        }))}
+                        onValueChange={(itemId) => {
+                          if (itemId) draft.items.push(blankItem(itemId));
+                        }}
+                      />
                     {/if}
                   </div>
-                {:else}<p class="field-hint">
-                    {data.items.some((item) => item.active)
-                      ? "Add any earnings, deductions or employer contributions for this period."
-                      : "No pay items are configured. Base wages can be prepared on their own."}
-                  </p>{/each}
-                {#if !data.items.some((item) => item.active) && data.permissions.settings}<a
-                    class="payroll-link"
-                    href={resolve("/(app)/settings/payroll")}
-                    >Configure pay items <ArrowRight size={13} /></a
-                  >{/if}
-              </div>
-              <dl class="draft-totals">
-                <div>
-                  <dt>Gross pay</dt>
-                  <dd>MYR {money(draftTotals.gross)}</dd>
+                  {#each draft.items as line, index (line.itemId)}
+                    {@const item = itemById.get(line.itemId)}
+                    {@const amount = parseMinor(line.amount)}
+                    <div class="pay-item-row">
+                      <div>
+                        <strong>{item?.name ?? "Unavailable item"}</strong>
+                        <p class="field-hint">
+                          {item
+                            ? PAY_ITEM_LABELS[item.type]
+                            : "Remove this item before approval."}{#if item && !item.active}
+                            · Archived{/if}
+                        </p>
+                      </div>
+                      <div class="pay-item-value">
+                        {#if line.assessment === "amount"}<input
+                            class="form-input"
+                            bind:value={line.amount}
+                            inputmode="decimal"
+                            maxlength="30"
+                            placeholder="0.00"
+                            aria-label={`Amount for ${item?.name ?? "pay item"} ${item ? PAY_ITEM_LABELS[item.type] : ""}`}
+                          />
+                        {:else}<span class="field-hint">Does not apply</span
+                          >{/if}
+                      </div>
+                      <div class="pay-item-actions">
+                        {#if item?.active && item.requiredReview}<button
+                            type="button"
+                            class="btn-outline btn-sm"
+                            onclick={() => {
+                              line.assessment =
+                                line.assessment === "amount"
+                                  ? "not_applicable"
+                                  : "amount";
+                              line.amount = "";
+                              line.reason = "";
+                            }}
+                            >{line.assessment === "amount"
+                              ? "Does not apply"
+                              : "Enter amount"}</button
+                          >
+                        {:else}<button
+                            type="button"
+                            class="btn-ghost btn-sm"
+                            onclick={() => draft.items.splice(index, 1)}
+                            aria-label={`Remove ${item?.name ?? "pay item"}`}
+                            >Remove</button
+                          >{/if}
+                      </div>
+                      {#if line.assessment === "not_applicable" || (amount.ok && amount.minor === 0)}
+                        <label class="field pay-item-reason"
+                          >Reason<input
+                            class="form-input"
+                            bind:value={line.reason}
+                            maxlength="500"
+                            placeholder="Explain why there is no amount"
+                          /></label
+                        >
+                      {/if}
+                    </div>
+                  {:else}<p class="field-hint">
+                      {data.items.some((item) => item.active)
+                        ? "Add any earnings, deductions or employer contributions for this period."
+                        : "No pay items are configured. Base wages can be prepared on their own."}
+                    </p>{/each}
+                  {#if !data.items.some((item) => item.active) && data.permissions.settings}<a
+                      class="payroll-link"
+                      href={resolve("/(app)/settings/payroll")}
+                      >Configure pay items <ArrowRight size={13} /></a
+                    >{/if}
                 </div>
-                <div>
-                  <dt>Deductions</dt>
-                  <dd>MYR {money(draftTotals.deductions)}</dd>
-                </div>
-                <div>
-                  <dt>Net pay</dt>
-                  <dd>MYR {money(draftTotals.net)}</dd>
-                </div>
-                <div>
-                  <dt>Employer cost</dt>
-                  <dd>MYR {money(draftTotals.cost)}</dd>
-                </div>
-              </dl>
+              {/if}
+              {#if !draft.malaysia}<dl class="draft-totals">
+                  <div>
+                    <dt>Gross pay</dt>
+                    <dd>MYR {money(draftTotals.gross)}</dd>
+                  </div>
+                  <div>
+                    <dt>Deductions</dt>
+                    <dd>MYR {money(draftTotals.deductions)}</dd>
+                  </div>
+                  <div>
+                    <dt>Net pay</dt>
+                    <dd>MYR {money(draftTotals.net)}</dd>
+                  </div>
+                  <div>
+                    <dt>Employer cost</dt>
+                    <dd>MYR {money(draftTotals.cost)}</dd>
+                  </div>
+                </dl>{/if}
             </fieldset>
           </form>{/if}
         {#if review && form && "documentId" in form}
@@ -1084,6 +1259,10 @@
             aria-label="Approval review"
           >
             <h2 class="section-heading">Review payroll approval</h2>
+            {#if review.snapshot.statutory}<p class="field-hint">
+                Calculated using the Malaysia 2026 rules for {review.snapshot
+                  .statutory.month}.
+              </p>{/if}
             <p class="mt-2">
               {review.snapshot.worker.name} · {review.snapshot.draft
                 .periodStart} to {review.snapshot.draft.periodEnd}
@@ -1153,7 +1332,7 @@
                   required
                   class="mt-1 payroll-check"
                 />I reviewed the wage particulars, jurisdiction, applicability,
-                deductions and manually entered amounts. Approval records the
+                deductions and contribution amounts. Approval records the
                 payroll liability.</label
               >
               <button
@@ -1441,7 +1620,7 @@
   .payroll-search input {
     padding-left: 35px;
   }
-  .status-filter {
+  .payroll-workspace :global(.status-filter) {
     width: 180px;
   }
   .payroll-table {
@@ -1560,6 +1739,10 @@
     grid-template-columns: minmax(0, 1fr);
     max-width: 930px;
   }
+  .statutory-inputs {
+    display: grid;
+    gap: 10px;
+  }
   .pay-items-heading {
     display: flex;
     align-items: center;
@@ -1570,7 +1753,7 @@
   .pay-items-heading h2 {
     font-weight: 600;
   }
-  .add-item {
+  .payroll-workspace :global(.add-item) {
     width: auto;
     max-width: 65%;
   }
@@ -1707,7 +1890,7 @@
       flex-direction: column;
     }
     .payroll-search,
-    .status-filter {
+    .payroll-workspace :global(.status-filter) {
       width: 100%;
     }
     .payroll-tabs {

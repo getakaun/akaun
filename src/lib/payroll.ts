@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MalaysiaYearToDate } from "./payroll/malaysia.js";
 
 export const PAY_ITEM_TYPES = ["earning", "deduction", "contribution"] as const;
 export type PayItemType = (typeof PAY_ITEM_TYPES)[number];
@@ -27,6 +28,18 @@ export const payrollDraftSchema = z
     gross: z.string().max(30),
     particulars: z.string().trim().max(2000).default(""),
     items: z.array(payLine).max(MAX_PAY_ITEMS),
+    malaysia: z
+      .object({
+        confirmed: z.boolean(),
+        opening: z
+          .object({
+            gross: z.string().max(30),
+            epf: z.string().max(30),
+            pcb: z.string().max(30),
+          })
+          .optional(),
+      })
+      .optional(),
   })
   .refine((draft) => draft.periodStart <= draft.periodEnd, {
     message: "The period ends before it starts.",
@@ -49,6 +62,12 @@ export type PayrollSnapshot = {
   grossMinor: number;
   netMinor: number;
   employerCostMinor: number;
+  statutory?: {
+    rules: string;
+    month: string;
+    fromMonth: string;
+    yearToDate: MalaysiaYearToDate;
+  };
   components: {
     itemId: string;
     name: string;

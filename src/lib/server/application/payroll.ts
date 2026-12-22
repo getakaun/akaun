@@ -1,14 +1,24 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AccountSubType, AccountType, EntityType, Role } from "$lib/enums.js";
 import {
   MAX_PAY_ITEMS,
   PAY_ITEM_TYPES,
-  type PayItemType,
+  type PayrollDraft,
+  type PayrollLine,
   payrollDraftSchema,
   type PayrollSnapshot,
 } from "$lib/payroll.js";
+import {
+  MALAYSIA_PAY_ITEMS,
+  MALAYSIA_RULE_VERSION,
+  calculateMalaysiaPayroll,
+  hasMalaysiaPayItems,
+  isMalaysiaPayItem,
+  malaysiaPayrollMonth,
+  type MalaysiaYearToDate,
+} from "$lib/payroll/malaysia.js";
 import {
   accounts,
   accountDefaults,
@@ -385,22 +395,12 @@ export function savePayrollItem(ctx: AppContext, input: unknown) {
   });
 }
 
-// Stable template IDs make repeated installation safe even after renaming or archiving an item.
-const malaysiaTemplate: { id: string; name: string; type: PayItemType }[] = [
-  { id: "my-epf-employee", name: "EPF", type: "deduction" },
-  { id: "my-epf-employer", name: "EPF", type: "contribution" },
-  { id: "my-socso-employee", name: "SOCSO", type: "deduction" },
-  { id: "my-socso-employer", name: "SOCSO", type: "contribution" },
-  { id: "my-eis-employee", name: "EIS", type: "deduction" },
-  { id: "my-eis-employer", name: "EIS", type: "contribution" },
-  { id: "my-pcb", name: "PCB", type: "deduction" },
-];
 export function installMalaysiaPayrollTemplate(ctx: AppContext) {
   return perform(ctx, "settings", () => {
     const added = ctx.db
       .insert(payrollItems)
       .values(
-        malaysiaTemplate.map((item) => ({ ...item, requiredReview: true })),
+        MALAYSIA_PAY_ITEMS.map((item) => ({ ...item, requiredReview: true })),
       )
       .onConflictDoNothing({ target: payrollItems.id })
       .returning({ id: payrollItems.id })
@@ -482,6 +482,157 @@ export function savePayrollDraft(ctx: AppContext, input: unknown) {
   });
 }
 
+function issuedPayrollForYear(ctx: AppContext, workerId: number, year: string) {
+  return ctx.db
+    .select({ id: payrollDocuments.id })
+    .from(payrollDocuments)
+    .where(
+      and(
+        eq(payrollDocuments.workerId, workerId),
+        gte(payrollDocuments.periodEnd, year + "-01-01"),
+        lt(payrollDocuments.periodEnd, String(Number(year) + 1) + "-01-01"),
+        isNotNull(payrollDocuments.accrualRecordId),
+      ),
+    )
+    .orderBy(payrollDocuments.periodEnd)
+    .all()
+    .map((row) => doc(ctx, row.id))
+    .filter((row) => !row.voided);
+}
+
+function malaysiaApproval(
+  ctx: AppContext,
+  draft: PayrollDraft,
+  gross: number,
+  issued: ReturnType<typeof issuedPayrollForYear>,
+) {
+  const month = draft.periodEnd.slice(0, 7);
+  const year = month.slice(0, 4);
+  if (!draft.malaysia || !draft.malaysia.confirmed)
+    return refuse(
+      "Confirm this employee meets the Malaysia automatic payroll conditions.",
+    );
+  if (!malaysiaPayrollMonth(month))
+    return refuse(
+      "The Malaysia automatic rules cover 2026 pay months. Use reviewed manual amounts for other years.",
+    );
+  if (
+    draft.periodStart.slice(0, 7) !== month ||
+    draft.accountingDate.slice(0, 7) !== month
+  )
+    return refuse(
+      "Automatic payroll requires a single pay month with the accounting and expected payment dates in that month.",
+    );
+  if (draft.items.some((line) => isMalaysiaPayItem(line.itemId)))
+    return refuse(
+      "Remove manually entered Malaysia statutory items before using automatic calculation.",
+    );
+  if (
+    draft.items.some(
+      (line) => line.assessment === "amount" && minor(line.amount) > 0,
+    )
+  )
+    return refuse(
+      "Automatic payroll supports regular base wages only. Use manual mode when adding other pay amounts.",
+    );
+
+  if (issued.some((row) => row.periodEnd.slice(0, 7) >= month))
+    return refuse(
+      "Automatic payroll must be issued once per employee per month, in month order.",
+    );
+  const previous = issued.at(-1);
+  const priorMonth =
+    year + "-" + String(Number(month.slice(5)) - 1).padStart(2, "0");
+  const prior = previous?.snapshot?.statutory;
+  let opening: MalaysiaYearToDate = { gross: 0, epf: 0, pcb: 0 };
+  let fromMonth = month;
+  if (prior?.month === priorMonth) {
+    if (draft.malaysia.opening)
+      return refuse(
+        "Clear opening balances to carry forward the prior automatic payroll.",
+      );
+    fromMonth = prior.fromMonth;
+    const carried = issued.filter((row) => {
+      const statutory = row.snapshot?.statutory;
+      return (
+        statutory && statutory.month >= fromMonth && statutory.month < month
+      );
+    });
+    if (carried.length !== Number(month.slice(5)) - Number(fromMonth.slice(5)))
+      return refuse(
+        "A month used for PCB carry-forward was changed. Review the opening balances in manual mode.",
+      );
+    for (const row of carried) {
+      const salary = row.obligations.find(
+        (obligation) => obligation.kind === "salary",
+      );
+      if (
+        !salary ||
+        salary.outstandingMinor !== 0 ||
+        !row.payments
+          .filter(
+            (payment) =>
+              !payment.reversedAt &&
+              payment.owedMovementId === salary.movementId,
+          )
+          .every(
+            (payment) =>
+              payment.date.slice(0, 7) === row.snapshot!.statutory!.month,
+          )
+      )
+        return refuse(
+          "Prior automatic wages must be fully paid in their own pay months before PCB can carry forward.",
+        );
+    }
+    opening = prior.yearToDate;
+  } else if (!month.endsWith("-01")) {
+    if (!draft.malaysia.opening)
+      return refuse(
+        "Enter PCB opening balances for earlier months of this tax year, or issue the preceding month in Akaun.",
+      );
+    const amounts = draft.malaysia.opening;
+    opening = {
+      gross: minor(amounts.gross),
+      epf: minor(amounts.epf),
+      pcb: minor(amounts.pcb),
+    };
+  } else if (draft.malaysia.opening) {
+    return refuse(
+      "January starts with zero year-to-date amounts. Clear the PCB opening balances.",
+    );
+  }
+
+  let amounts: ReturnType<typeof calculateMalaysiaPayroll>;
+  try {
+    amounts = calculateMalaysiaPayroll(month, gross, opening);
+  } catch (error) {
+    return refuse(
+      error instanceof Error
+        ? error.message
+        : "Malaysia payroll amounts could not be calculated.",
+    );
+  }
+  const lines: PayrollLine[] = MALAYSIA_PAY_ITEMS.map(({ id }) => ({
+    itemId: id,
+    assessment: "amount",
+    amount: formatMinor(amounts[id]),
+    reason: MALAYSIA_RULE_VERSION,
+  }));
+  return {
+    lines,
+    statutory: {
+      rules: MALAYSIA_RULE_VERSION,
+      month,
+      fromMonth,
+      yearToDate: {
+        gross: safe(opening.gross + gross),
+        epf: safe(opening.epf + amounts["my-epf-employee"]),
+        pcb: safe(opening.pcb + amounts["my-pcb"]),
+      },
+    },
+  };
+}
+
 function approval(ctx: AppContext, documentId: number) {
   const document = doc(ctx, documentId);
   if (document.accrualRecordId)
@@ -528,7 +679,28 @@ function approval(ctx: AppContext, documentId: number) {
     .where(eq(payrollItems.active, true))
     .orderBy(payrollItems.id)
     .all();
-  const lines = new Map(draft.items.map((line) => [line.itemId, line]));
+  if (draft.malaysia && !hasMalaysiaPayItems(definitions))
+    return refuse(
+      "Install the Malaysia template and enable all of its items in Payroll settings.",
+    );
+  const month = draft.periodEnd.slice(0, 7);
+  const issued = malaysiaPayrollMonth(month)
+    ? issuedPayrollForYear(ctx, draft.workerId, month.slice(0, 4))
+    : [];
+  if (
+    !draft.malaysia &&
+    issued.some(
+      (row) => row.snapshot?.statutory && row.snapshot.statutory.month >= month,
+    )
+  )
+    return refuse(
+      "This pay period is already covered by automatic payroll. Use the correction workflow.",
+    );
+  const automatic = draft.malaysia
+    ? malaysiaApproval(ctx, draft, grossMinor, issued)
+    : undefined;
+  const effectiveLines = [...draft.items, ...(automatic?.lines ?? [])];
+  const lines = new Map(effectiveLines.map((line) => [line.itemId, line]));
   const active = new Map(definitions.map((item) => [item.id, item]));
   const missing = definitions.filter(
     (item) => item.requiredReview && !lines.has(item.id),
@@ -539,7 +711,7 @@ function approval(ctx: AppContext, documentId: number) {
     );
   const remittances = new Map<string, number>();
   const components: PayrollSnapshot["components"] = [];
-  for (const line of draft.items) {
+  for (const line of effectiveLines) {
     const item = active.get(line.itemId);
     if (!item)
       return refuse(
@@ -658,6 +830,7 @@ function approval(ctx: AppContext, documentId: number) {
     employerCostMinor,
     components,
     mappings,
+    statutory: automatic?.statutory,
   };
   return {
     document,
@@ -982,6 +1155,25 @@ export function voidPayroll(ctx: AppContext, input: unknown) {
     version(document.version, value.expectedVersion);
     if (!document.accrualRecordId || document.voided)
       return refuse("Choose an approved, unpaid payroll document.");
+    const statutory = document.snapshot?.statutory;
+    if (
+      statutory &&
+      issuedPayrollForYear(
+        ctx,
+        document.workerId,
+        statutory.month.slice(0, 4),
+      ).some((row) => {
+        const later = row.snapshot?.statutory;
+        return (
+          later &&
+          later.fromMonth <= statutory.month &&
+          later.month > statutory.month
+        );
+      })
+    )
+      return refuse(
+        "A later payroll used this document for PCB. Correct the later payroll first.",
+      );
     if (document.obligations.some((o) => o.amountMinor !== o.outstandingMinor))
       return refuse(
         "A payroll with payments cannot be voided. Use the reviewed correction workflow.",

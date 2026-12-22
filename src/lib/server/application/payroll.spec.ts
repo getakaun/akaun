@@ -16,6 +16,10 @@ import {
   StatementExtractionState,
 } from "$lib/enums.js";
 import type { PayItemType, PayrollDraft } from "$lib/payroll.js";
+import {
+  calculateMalaysiaPayroll,
+  MALAYSIA_PAY_ITEMS,
+} from "$lib/payroll/malaysia.js";
 import * as schema from "../db/schema.js";
 import {
   releaseBook,
@@ -194,6 +198,140 @@ afterEach(() => {
 });
 
 describe("Payroll Lite", () => {
+  it("uses Malaysia schedule cutoffs, contribution caps and the monthly PCB threshold", () => {
+    const zero = { gross: 0, epf: 0, pcb: 0 };
+    expect(calculateMalaysiaPayroll("2026-01", 500000, zero)).toMatchObject({
+      "my-epf-employee": 55000,
+      "my-epf-employer": 65000,
+    });
+    expect(calculateMalaysiaPayroll("2026-01", 500001, zero)).toMatchObject({
+      "my-epf-employee": 56100,
+      "my-epf-employer": 61200,
+    });
+    expect(calculateMalaysiaPayroll("2026-06", 2000001, zero)).toMatchObject({
+      "my-epf-employee": 220100,
+      "my-epf-employer": 240100,
+      "my-socso-employee": 2975,
+      "my-socso-employer": 10415,
+      "my-eis-employee": 1190,
+      "my-eis-employer": 1190,
+    });
+    expect(calculateMalaysiaPayroll("2026-01", 260000, zero)["my-pcb"]).toBe(0);
+    expect(calculateMalaysiaPayroll("2026-01", 550000, zero)["my-pcb"]).toBe(
+      15250,
+    );
+    const december = { gross: 6050000, epf: 665500, pcb: 182001 };
+    expect(
+      calculateMalaysiaPayroll("2026-12", 550000, december)["my-pcb"],
+    ).toBe(0);
+    expect(
+      calculateMalaysiaPayroll("2026-12", 550000, { ...december, pcb: 181999 })[
+        "my-pcb"
+      ],
+    ).toBe(1005);
+    expect(() => calculateMalaysiaPayroll("2027-01", 550000, zero)).toThrow(
+      "2026",
+    );
+  });
+
+  it("approves computed statutory items and carries PCB forward from wages paid in the prior month", () => {
+    value(installMalaysiaPayrollTemplate(ctx()));
+    const agency = book.db
+      .insert(schema.contacts)
+      .values({ legalName: "Statutory recipient", entityType: 2 })
+      .returning()
+      .get().id;
+    for (const group of ["epf", "socso", "eis", "pcb"]) {
+      value(
+        savePayrollMapping(ctx(), {
+          kind: group,
+          label: group.toUpperCase(),
+          expenseAccountId: null,
+          liabilityAccountId: account(
+            group + " payable",
+            AccountType.Liability,
+            AccountSubType.TaxPayable,
+          ),
+          payeeContactId: agency,
+        }),
+      );
+    }
+    const configured = value(readPayrollSetup(ctx())).items;
+    for (const item of MALAYSIA_PAY_ITEMS) {
+      const existing = configured.find((row) => row.id === item.id)!;
+      value(
+        savePayrollItem(ctx(), {
+          ...existing,
+          remittanceKey: item.id.split("-")[1],
+          expenseAccountId: item.type === "contribution" ? book.expense : null,
+        }),
+      );
+    }
+    const january: PayrollDraft = {
+      ...draft("5500.00"),
+      periodStart: "2026-01-01",
+      periodEnd: "2026-01-31",
+      accountingDate: "2026-01-31",
+      malaysia: { confirmed: true },
+    };
+    const unconfirmed = value(
+      savePayrollDraft(ctx(), {
+        draft: { ...january, malaysia: { confirmed: false } },
+      }),
+    );
+    expect(previewPayrollApproval(ctx(), unconfirmed.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("Confirm"),
+    });
+    const { document } = approve(january);
+    expect(document.snapshot?.statutory).toMatchObject({
+      rules: "MY-2026-standard-monthly",
+      month: "2026-01",
+      fromMonth: "2026-01",
+      yearToDate: { gross: 550000, epf: 60500, pcb: 15250 },
+    });
+    expect(
+      document.obligations.find((obligation) => obligation.kind === "epf")
+        ?.amountMinor,
+    ).toBe(126500);
+    expect(document.snapshot?.netMinor).toBe(470435);
+    expect(document.snapshot?.employerCostMinor).toBe(626625);
+    expect(checkIntegrity(integrityInputs(book.db)).ok).toBe(true);
+    const february = value(
+      savePayrollDraft(ctx(), {
+        draft: {
+          ...january,
+          periodStart: "2026-02-01",
+          periodEnd: "2026-02-28",
+          accountingDate: "2026-02-28",
+        },
+      }),
+    );
+    expect(previewPayrollApproval(ctx(), february.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("fully paid"),
+    });
+    value(
+      recordPayrollPayment(ctx(), {
+        ...payment(document, "4704.35"),
+        date: "2026-01-31",
+      }),
+    );
+    expect(
+      value(previewPayrollApproval(ctx(), february.id)).snapshot.statutory
+        ?.yearToDate,
+    ).toEqual({
+      gross: 1100000,
+      epf: 121000,
+      pcb: 30500,
+    });
+    const duplicate = value(savePayrollDraft(ctx(), { draft: january }));
+    expect(previewPayrollApproval(ctx(), duplicate.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("once per employee"),
+    });
+  });
+
   it("keeps payslip and payment-receipt counters independent", () => {
     setSetting(book.db, SETTING_KEYS.sequenceTemplate, "{YYYY}-{SEQ:3}");
     expect(nextNumber(book.db, "receipt", date)).toBe("2026-001");

@@ -46,6 +46,36 @@ Forms use the shared detail frame, calendars, status badges and styled controls,
 with unsaved-draft navigation protection. The liability reconciliation includes all obligations and
 retained control accounts, irrespective of the displayed page.
 
+## Malaysia automatic payroll
+
+Install the Malaysia template in Settings → Payroll and configure its seven pay
+items. A base-wage draft can use the automatic 2026 rules after the preparer
+confirms the employee's eligibility. The server calculates all seven lines in
+the approval review and freezes the rule version and the PCB carry-forward
+totals when issued. The date of the pay period selects the rules.
+
+This profile covers regular base wages for a Malaysian employee aged 18–59 in
+EPF Part A, SOCSO first category, and EIS, with resident PCB Category 1, no
+dependants, and no additional remuneration, prior-employer income, SKBBK, zakat,
+optional claims, disability or other special tax treatment. Wages are paid in
+the pay month. January opens at zero. Subsequent months carry forward the
+previous consecutive automatic payroll once that month's wages are fully paid.
+For the first automatic month after January, enter the same employer's verified
+prior gross, employee EPF and PCB totals, including zero when appropriate.
+Use reviewed manual amounts when the employee or pay month falls outside this
+profile.
+
+The source-controlled integer-sen tables are based on the published schedules:
+
+- [KWSP Third Schedule, Part A, October 2025](https://www.kwsp.gov.my/documents/d/guest/third_schedule_from_-1-october-2025).
+- [PERKESO contribution rates](https://www.perkeso.gov.my/en/rate-of-contribution.html) and [Act A1788, Third Schedule, first phase](https://www.perkeso.gov.my/images/akta/ACT%204/Act_A1788_-_EMPLOYEES_SOCIAL_SECURITY_AMENDMENT_ACT_2026.pdf).
+- [EIS Act A1725, Second Schedule](https://perkeso.gov.my/images/akta/ACT%20800/ACT%20A1725%20%28BI%29_EMPLOYMENT%20INSURANCE%20SYSTEM%20%28AMENDMENT%29%20ACT%202024.pdf).
+- [HASiL 2026 computerized PCB specification, normal remuneration and Table 1](https://www.hasil.gov.my/wp-content/uploads/spesifikasi-kaedah-pengiraan-berkomputer-pcb-2026.pdf).
+
+The numeric data was cross-checked against the [Payroll Insight statutory
+transcriptions and source notes](https://github.com/Hollowpath/payroll-insight/blob/main/docs/statutory-data.md).
+Future rule versions need their own verified effective dates and worked examples.
+
 ## Accounting and corrections
 
 Plain wages of RM100 post debit wages / credit Salaries Payable. An actual payment

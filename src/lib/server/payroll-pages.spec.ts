@@ -88,6 +88,17 @@ describe("payroll page boundaries", () => {
     expect(mocked.read).toHaveBeenCalledTimes(1);
     expect(mocked.read).toHaveBeenCalledWith({ db: {}, locals: e.locals }, 901);
   });
+  it("includes a focused older document without replacing the current list page", () => {
+    mocked.read
+      .mockReturnValueOnce({ ok: true, value: [{ ...document, id: 1 }] })
+      .mockReturnValueOnce({ ok: true, value: [document] });
+    const result = loadPayrollPage(
+      event("/payroll?view=payments&payroll=901") as never,
+    );
+    expect(result.documents[0].id).toBe(1);
+    expect(result.selectedDocument?.id).toBe(901);
+    expect(mocked.read).toHaveBeenCalledTimes(2);
+  });
   it("keeps legacy document links working", () => {
     expect(() =>
       loadPayrollPage(event("/payroll?document=901") as never),
@@ -153,6 +164,15 @@ describe("payroll page boundaries", () => {
     ).rejects.toMatchObject({
       status: 303,
       location: "/payroll?view=payments",
+    });
+  });
+  it("preserves an older document's payment context after a partial payment", async () => {
+    mocked.pay.mockReturnValue({ ok: true, value: {} });
+    await expect(
+      payrollActions.pay!(post({ payload: "{}", returnDocumentId: "901" })),
+    ).rejects.toMatchObject({
+      status: 303,
+      location: "/payroll?view=payments&payroll=901",
     });
   });
   it("returns malformed payload errors without calling the write operation", async () => {

@@ -72,11 +72,13 @@ export function loadPayrollPage(event: Event): PayrollPageData {
     : undefined;
   const result = readPayroll({ db, locals: event.locals }, undefined, beforeId);
   if (!result.ok) error(400, result.reason);
+  const focusId = event.url.searchParams.get("payroll");
+  const focused = focusId ? documentFor(event, Number(focusId)) : null;
   return {
     ...values,
     mode: "list",
     documents: result.value,
-    selectedDocument: null,
+    selectedDocument: focused,
     editorDocument: null,
     beforeId,
   };
@@ -166,9 +168,12 @@ export const payrollActions: Actions = {
     const data = await request.formData();
     const parsed = parseJson(data.get("payload"));
     if (!parsed.ok) return fail(400, { error: parsed.reason });
+    const returnId = Number(data.get("returnDocumentId"));
     return respond(
       recordPayrollPayment({ db, locals }, parsed.value),
-      "/payroll?view=payments",
+      Number.isSafeInteger(returnId) && returnId > 0
+        ? `/payroll?view=payments&payroll=${returnId}`
+        : "/payroll?view=payments",
     );
   },
   void: async ({ locals, request }) => {

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack, tick } from "svelte";
   import { resolve } from "$app/paths";
   import { enhance } from "$app/forms";
-  import { invalidateAll, goto } from "$app/navigation";
+  import { invalidateAll, goto, replaceState } from "$app/navigation";
   import {
     PAYROLL_KINDS,
     PAYROLL_SCHEMES,
@@ -12,6 +12,7 @@
   } from "$lib/payroll.js";
   import { AccountType, AccountSubType } from "$lib/enums.js";
   import { localToday } from "$lib/local-date.js";
+  import { SvelteURL } from "svelte/reactivity";
   import { page } from "$app/state";
   import {
     Plus,
@@ -54,6 +55,15 @@
     return structuredClone($state.snapshot(value));
   }
   const initialDocument = untrack(() => data.editorDocument);
+  const selected = $derived(data.selectedDocument);
+  const editingId = untrack(() =>
+    data.mode === "detail" ? initialDocument?.id : undefined,
+  );
+  let expectedVersion = $state(
+    untrack(() =>
+      initialDocument && editingId ? initialDocument.version : undefined,
+    ),
+  );
   let initialDraft = $state.raw(
     untrack(() => copyDraft(initialDocument?.draft ?? blank())),
   );
@@ -65,6 +75,8 @@
     untrack(() => data.mode === "create" || !!data.editorDocument),
   );
   let refreshOpen = $state(false);
+  let reviewPanel = $state<HTMLElement>();
+  let reviewing = $state(false);
   const externalUpdate = $derived(
     !!(draftMode && editingId && selected?.version !== expectedVersion),
   );
@@ -76,9 +88,33 @@
       !saved &&
       JSON.stringify(draft) !== JSON.stringify(initialDraft),
   );
-  let search = $state("");
-  let status = $state("");
-  const view = $derived(page.url.searchParams.get("view") ?? "documents");
+  let search = $state(untrack(() => page.url.searchParams.get("search") ?? ""));
+  let status = $state(untrack(() => page.url.searchParams.get("status") ?? ""));
+  function rememberFilters(nextSearch: string, nextStatus: string) {
+    const url = new SvelteURL(page.url);
+    for (const [key, value] of [
+      ["search", nextSearch],
+      ["status", nextStatus],
+    ]) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- Only query parameters of the already-resolved current URL change.
+    replaceState(url, page.state);
+  }
+  const requestedView = $derived(
+    page.url.searchParams.get("view") ?? "documents",
+  );
+  const view = $derived(
+    [
+      "documents",
+      "reconciliation",
+      ...(data.permissions.pay ? ["payments"] : []),
+      ...(data.permissions.settings ? ["setup"] : []),
+    ].includes(requestedView)
+      ? requestedView
+      : "documents",
+  );
   const shown = $derived(
     data.documents.filter(
       (d) =>
@@ -113,16 +149,9 @@
   }
   function resetDraft() {
     draft = copyDraft(initialDraft);
+    if (data.mode === "create") void goto(resolve("/payroll"));
   }
 
-  const editingId = untrack(() =>
-    data.mode === "detail" ? initialDocument?.id : undefined,
-  );
-  let expectedVersion = $state(
-    untrack(() =>
-      initialDocument && editingId ? initialDocument.version : undefined,
-    ),
-  );
   const replacesId = untrack(() =>
     data.mode === "create" ? initialDocument?.id : undefined,
   );
@@ -152,7 +181,6 @@
       (a) => a.type === AccountType.Asset && a.subType === AccountSubType.Bank,
     ),
   );
-  const selected = $derived(data.selectedDocument);
   const paymentDocuments = $derived(
     selected && !data.documents.some((d) => d.id === selected.id)
       ? [...data.documents, selected]
@@ -184,6 +212,15 @@
       }),
     ).values(),
   ]);
+  const paymentReady = $derived(
+    !!operationKey &&
+      !!bankAccountId &&
+      !!payeeContactId &&
+      obligations.some(
+        (o) =>
+          o.payeeContactId === payeeContactId && !!paymentAmounts[o.id]?.trim(),
+      ),
+  );
   const review = $derived(form && "preview" in form ? form.preview : null);
   const errorMessage = $derived(form && "error" in form ? form.error : null);
   function edit(document: PageData["documents"][number], replace = false) {
@@ -377,6 +414,11 @@
                 >
                   <input
                     type="hidden"
+                    name="returnDocumentId"
+                    value={selected?.id ?? ""}
+                  />
+                  <input
+                    type="hidden"
                     name="payload"
                     value={JSON.stringify({
                       operationKey,
@@ -444,7 +486,7 @@
                     </div>{/if}
                   {#each obligations.filter((o) => o.payeeContactId === payeeContactId) as obligation (obligation.id)}<label
                       class="field"
-                      >{obligation.reference} · {PAYROLL_LABELS[
+                      >{obligation.worker} · {obligation.reference} · {PAYROLL_LABELS[
                         obligation.kind
                       ]} · MYR {money(obligation.outstandingMinor)} outstanding<input
                         class="form-input"
@@ -464,20 +506,36 @@
                   <button
                     class="btn-primary"
                     type="submit"
-                    disabled={!operationKey ||
-                      !bankAccountId ||
-                      !payeeContactId}>Record payment</button
+                    disabled={!paymentReady}>Record payment</button
                   >
                 </form>
               </section>
             {/if}
             {#if !obligations.length}<section class="detail-card">
                 <EmptyState
-                  title="No outstanding payments"
-                  sub="Approved payroll with an outstanding balance will appear here."
+                  title="No outstanding payments on this page"
+                  sub="Browse older documents or open a specific payroll to see its outstanding obligations."
                   >{#snippet icon()}<Wallet size={22} />{/snippet}</EmptyState
                 >
               </section>{/if}
+            <div class="payroll-pagination">
+              <span
+                >Obligations from this document page{selected
+                  ? ` and ${selected.reference ?? `payroll #${selected.id}`}`
+                  : ""}. Open an older payroll to include it here.</span
+              >
+              <nav aria-label="Payment document pages">
+                {#if data.beforeId}<a
+                    class="btn-outline btn-sm"
+                    href={resolve("/payroll?view=payments")}>Latest documents</a
+                  >{/if}{#if data.documents.length === 200}<a
+                    class="btn-outline btn-sm"
+                    href={resolve(
+                      `/payroll?view=payments&before=${data.documents.at(-1)!.id}`,
+                    )}>Older documents <ArrowRight size={13} /></a
+                  >{/if}
+              </nav>
+            </div>
           {:else if view === "reconciliation"}
             <div class="workspace-intro">
               <h2>Payroll reconciliation</h2>
@@ -528,7 +586,7 @@
           {:else}
             <div class="payroll-stats">
               <div class="stat-card">
-                <div class="stat-label">Documents shown</div>
+                <div class="stat-label">Documents loaded</div>
                 <div class="stat-value">{data.documents.length}</div>
               </div>
               <div class="stat-card tone-amber">
@@ -569,12 +627,16 @@
                   type="search"
                   placeholder="Search employee or reference…"
                   bind:value={search}
+                  oninput={(event) =>
+                    rememberFilters(event.currentTarget.value, status)}
                 />
               </div>
               <select
                 class="form-input status-filter"
                 aria-label="Filter payroll status"
                 bind:value={status}
+                onchange={(event) =>
+                  rememberFilters(search, event.currentTarget.value)}
                 ><option value="">All statuses</option
                 >{#each ["Draft", "Unpaid", "Part paid", "Paid", "Voided"] as state (state)}<option
                     value={state}>{state}</option
@@ -661,6 +723,7 @@
                         onclick={() => {
                           search = "";
                           status = "";
+                          rememberFilters("", "");
                         }}>Clear filters</button
                       >{:else if data.permissions.draft}<a
                         class="btn-primary btn-sm"
@@ -762,6 +825,14 @@
               }}
               class="payroll-form"
             >
+              {#if !data.workers.length}<div class="payroll-note">
+                  <FileText size={18} />
+                  <p>
+                    No employees are available. Add an Individual contact with
+                    the Employee role in Contacts before preparing a wage
+                    statement.
+                  </p>
+                </div>{/if}
               <fieldset
                 disabled={!data.permissions.draft || saving}
                 class="payroll-fields"
@@ -900,6 +971,8 @@
         {#if review && form && "documentId" in form}
           <section
             class="detail-card approval-review"
+            bind:this={reviewPanel}
+            tabindex="-1"
             aria-label="Approval review"
           >
             <h2 class="section-heading">Review payroll approval</h2>
@@ -1151,7 +1224,18 @@
             {#if data.permissions.approve}<form
                 method="POST"
                 action="?/preview"
-                use:enhance
+                use:enhance={() => {
+                  reviewing = true;
+                  return async ({ result, update }) => {
+                    await update();
+                    reviewing = false;
+                    if (result.type === "success") {
+                      await tick();
+                      reviewPanel?.focus({ preventScroll: true });
+                      reviewPanel?.scrollIntoView({ block: "start" });
+                    }
+                  };
+                }}
               >
                 <input
                   type="hidden"
@@ -1160,8 +1244,9 @@
                 /><button
                   class="btn-primary"
                   type="submit"
-                  disabled={dirty || saving || externalUpdate}
-                  >Review approval <ArrowRight size={14} /></button
+                  disabled={dirty || saving || externalUpdate || reviewing}
+                  >{reviewing ? "Preparing review…" : "Review approval"}
+                  <ArrowRight size={14} /></button
                 >
               </form>{/if}
           </section>{/if}
@@ -1180,7 +1265,7 @@
             <p class="card-empty">Outstanding wages and contributions</p>
             {#if data.permissions.pay && selected.outstandingMinor > 0}<a
                 class="btn-primary"
-                href={resolve("/payroll?view=payments")}
+                href={resolve(`/payroll?view=payments&payroll=${selected.id}`)}
                 >Record payment <ArrowRight size={14} /></a
               >{/if}
           </section>{/if}
@@ -1386,6 +1471,9 @@
     gap: 20px;
   }
   .payroll-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
     border: 0;
     padding: 0;
     margin: 0;
@@ -1393,6 +1481,15 @@
   }
   .payroll-fields:disabled {
     opacity: 0.65;
+  }
+  .field {
+    margin-bottom: 0;
+  }
+  label.field.flex {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-weight: 400;
   }
   label.field {
     display: block;

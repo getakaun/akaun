@@ -9,6 +9,10 @@ export type PaymentReceiptSnapshot = {
   layoutKey?: LayoutKey;
   letterheadPath?: string;
   customerName: string;
+  /** Optional: receipts issued before these were added only carry the name. */
+  customerAddress?: string | null;
+  customerRegistrationNo?: string | null;
+  customerPhone?: string | null;
   paymentDate: string;
   currency: string;
   amountMinor: number;

@@ -96,7 +96,13 @@ beforeEach(() => {
   receivable = accountDefaultId(db, DefaultAccountPurpose.Receivable)!;
   customer = db
     .insert(schema.contacts)
-    .values({ entityType: 2, legalName: "Customer Example" })
+    .values({
+      entityType: 2,
+      legalName: "Customer Example",
+      address: "12 Jalan Contoh, 11900 Bayan Lepas",
+      registrationNo: "202001000001",
+      phone: "04-1234567",
+    })
     .returning()
     .get()!.id;
   setSetting(db, SETTING_KEYS.currencyCode, "MYR");
@@ -807,6 +813,9 @@ describe("refundable same-currency advances", () => {
     expect(text).toContain("300.00 MYR");
     expect(text).toContain("Page 1 of 1");
     expect(text).toContain("Example Manufacturing");
+    expect(text).toContain("12 Jalan Contoh");
+    expect(text).toContain("Reg. No: 202001000001");
+    expect(text).toContain("04-1234567");
     expect(text).not.toMatch(/Bill to|Amount due|Subtotal|Renamed Company/);
     expect(issuePaymentReceipt(ctx, applied.id).ok).toBe(false);
     expect(updateRecord(ctx, deposit.id, { description: "Overwrite" }).ok).toBe(

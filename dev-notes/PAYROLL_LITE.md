@@ -35,7 +35,11 @@ ownership, payment retry identity and private action history.
    same. Then match the existing bank movement in Reconciliation.
 
 The list uses 200-document cursor pages and links to an individual document with
-`/payroll?document=ID`. The liability reconciliation includes all obligations and
+`/payroll/ID` (legacy `/payroll?document=ID` links redirect there). New drafts
+use `/payroll/new`; saved drafts remain on their own document page for review.
+The list workspace separates Documents, Payments, Account setup and Reconciliation.
+Forms use the shared detail frame, calendars, status badges and styled controls,
+with unsaved-draft navigation protection. The liability reconciliation includes all obligations and
 retained control accounts, irrespective of the displayed page.
 
 ## Accounting and corrections

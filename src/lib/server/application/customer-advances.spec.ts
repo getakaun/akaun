@@ -241,9 +241,9 @@ describe("quotation payment milestones", () => {
     ).toMatchObject({ ok: false, code: "CONFLICT" });
     expect(
       updateQuotation(ctx, quote.id, {
-        paymentSchedulePreset: { id: updated.id, revision: updated.revision },
+        paymentSchedulePreset: selection,
       }),
-    ).toMatchObject({ ok: false, code: "REFUSED" });
+    ).toMatchObject({ ok: false, code: "CONFLICT" });
     expect(
       changePaymentSchedulePreset(db, 1, { kind: "remove", id: preset.id }).ok,
     ).toBe(true);
@@ -255,6 +255,45 @@ describe("quotation payment milestones", () => {
       value(updateQuotation(ctx, quote.id, { notes: "Updated draft" }))
         .quotation.depositTerms,
     ).toEqual(scheduleFromPreset(preset));
+  });
+
+  it("replaces and removes a draft schedule without changing its presets", () => {
+    const original = saveProductionPreset();
+    const quote = value(
+      createQuotation(ctx, {
+        ...draftFields,
+        contactId: customer,
+        paymentSchedulePreset: { id: original.id, revision: original.revision },
+      }),
+    ).quotation;
+
+    const saved = changePaymentSchedulePreset(db, 1, {
+      kind: "save",
+      id: "",
+      name: "Deposit only",
+      milestones: [schedule.milestones[0]],
+    });
+    if (!saved.ok) throw new Error(saved.error);
+    const replacement = paymentSchedulePresets(db).find(
+      (preset) => preset.id === saved.id,
+    )!;
+    const selection = { id: replacement.id, revision: replacement.revision };
+
+    expect(
+      value(updateQuotation(ctx, quote.id, { paymentSchedulePreset: selection }))
+        .quotation.depositTerms,
+    ).toEqual(scheduleFromPreset(replacement));
+    expect(getQuotation(db, quote.id)?.depositTerms).toEqual(
+      scheduleFromPreset(replacement),
+    );
+    expect(
+      value(updateQuotation(ctx, quote.id, { paymentSchedulePreset: null }))
+        .quotation.depositTerms,
+    ).toBeNull();
+    expect(getQuotation(db, quote.id)?.depositTerms).toBeNull();
+    expect(paymentSchedulePresets(db)).toEqual(
+      expect.arrayContaining([original, replacement]),
+    );
   });
 
   it("validates preset names, percentages and reusable due terms", () => {
@@ -324,9 +363,11 @@ describe("quotation payment milestones", () => {
     expect(printed).toContain("Final balance · On delivery · 400.00 MYR");
 
     value(setQuotationStatus(ctx, quote.id, "sent"));
-    expect(updateQuotation(ctx, quote.id, { depositTerms: null }).ok).toBe(
-      false,
-    );
+    for (const selection of [{ id: preset.id, revision: preset.revision }, null]) {
+      expect(
+        updateQuotation(ctx, quote.id, { paymentSchedulePreset: selection }),
+      ).toMatchObject({ ok: false, code: "REFUSED" });
+    }
     const revised = value(reviseQuotation(ctx, quote.id)).quotation;
     expect(revised.depositTerms).toEqual(scheduleFromPreset(preset));
     value(setQuotationStatus(ctx, revised.id, "accepted"));

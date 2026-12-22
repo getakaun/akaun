@@ -94,9 +94,11 @@ export const createQuotationShape = {
 };
 
 export const updateInvoiceShape = z.object(createInvoiceShape).partial().shape;
-export const updateQuotationShape = z
-  .object(createQuotationShape)
-  .partial().shape;
+export const updateQuotationShape = {
+  ...z.object(createQuotationShape).partial().shape,
+  // Omitting the selection keeps the saved schedule. Null clears it.
+  paymentSchedulePreset: createQuotationShape.paymentSchedulePreset.nullable(),
+};
 
 const createInvoiceSchema = z.object(createInvoiceShape);
 const createQuotationSchema = z.object(createQuotationShape);
@@ -482,31 +484,25 @@ export function updateQuotation(
   // Once it has gone to the customer, what it offers is fixed: a change to it
   // is a revision, so the customer can tell the new offer from the one they
   // hold.
+  const sealed = isQuotationSealed(quotation);
   if (
-    isQuotationSealed(quotation) &&
+    sealed &&
     (SEALED_SALES_FIELDS.some((f) => patch[f] !== undefined) ||
       paymentSchedulePreset !== undefined ||
       Boolean(parsed.data.newContactName))
   ) {
     return fail(
       "REFUSED",
-      "This quotation has been sent. Its customer, date, currency and line items are fixed — revise it to change them.",
+      "This quotation has been sent. Revise it to change its customer, issue date, currency, line items or payment schedule.",
     );
   }
-  if (!isQuotationSealed(quotation)) {
+  if (!sealed) {
     const currency = parsed.data.currency ?? quotation.currency;
     let terms = quotation.depositTerms;
-    if (paymentSchedulePreset) {
-      if (terms)
-        return fail(
-          "REFUSED",
-          "This quotation already has a saved payment schedule.",
-        );
-      const schedule = resolveSchedulePreset(
-        ctx,
-        paymentSchedulePreset,
-        currency,
-      );
+    if (paymentSchedulePreset !== undefined) {
+      const schedule = paymentSchedulePreset
+        ? resolveSchedulePreset(ctx, paymentSchedulePreset, currency)
+        : ok(null);
       if (!schedule.ok) return schedule;
       terms = schedule.value;
       patch.depositTerms = terms;

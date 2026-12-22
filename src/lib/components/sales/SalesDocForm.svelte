@@ -89,9 +89,15 @@
 	let terms = $state('');
 	let selectedPresetId = $state('none');
 	const savedSchedule = $derived(source && 'depositTerms' in source ? source.depositTerms : null);
-	const availablePresets = $derived(presets.filter((preset) => preset.currency === null || preset.currency === currency));
-	const selectedPreset = $derived(availablePresets.find((preset) => preset.id === selectedPresetId));
-	const schedule = $derived(savedSchedule ?? (selectedPreset ? scheduleFromPreset(selectedPreset) : null));
+	const savedPresetName = $derived(savedSchedule ? paymentSchedule(savedSchedule).presetName : undefined);
+	const savedScheduleLabel = $derived(savedPresetName ? `Keep saved schedule (${savedPresetName})` : 'Keep saved schedule');
+	const availablePresets = $derived(currency === mainCurrency()
+		? presets.filter((preset) => preset.currency === null || preset.currency === currency)
+		: []);
+	const selectedPreset = $derived(presets.find((preset) => preset.id === selectedPresetId));
+	const schedule = $derived(selectedPresetId === 'saved'
+		? savedSchedule
+		: selectedPreset ? scheduleFromPreset(selectedPreset) : null);
 	let reference = $state('');
 	let lines = $state<LineInput[]>([]);
 	const quoteTotalMinor = $derived(toMinor(lines.reduce((total, line) =>
@@ -173,7 +179,7 @@
 		exchangeRate = from ? String(from.exchangeRate) : '1';
 		notes = from?.notes ?? '';
 		terms = from?.terms ?? '';
-		selectedPresetId = 'none';
+		selectedPresetId = from && 'depositTerms' in from && from.depositTerms ? 'saved' : 'none';
 		reference = from?.reference ?? '';
 		lines = from
 			? from.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
@@ -242,9 +248,12 @@
 			return 'Give every priced line a description.';
 		const rate = parseFloat(exchangeRate);
 		if (exchangeRate.trim() && !(rate > 0)) return 'The exchange rate must be more than zero.';
-		if (selectedPresetId !== 'none' && !selectedPreset) return 'Choose an available payment schedule preset.';
+		if (selectedPresetId !== 'none' && selectedPresetId !== 'saved' && !selectedPreset)
+			return 'Choose an available payment schedule preset.';
 		if (schedule) {
 			if (currency !== mainCurrency() || rate !== 1) return 'Use the book currency for a payment schedule.';
+			if (selectedPreset?.currency && selectedPreset.currency !== currency)
+				return 'Choose a payment schedule preset in the quotation currency.';
 			if (schedulePreview && !schedulePreview.ok) return schedulePreview.reason;
 		}
 		return null;
@@ -258,9 +267,10 @@
 			reference: reference || null
 		};
 		if (sealed) return wording;
+		const preset = selectedPreset ? { id: selectedPreset.id, revision: selectedPreset.revision } : undefined;
 		return {
 			...wording,
-			...(selectedPreset ? { paymentSchedulePreset: { id: selectedPreset.id, revision: selectedPreset.revision } } : {}),
+			paymentSchedulePreset: selectedPresetId === 'none' && savedSchedule ? null : preset,
 			issueDate,
 			contactId: resolvedContactId,
 			currency,
@@ -437,18 +447,20 @@
 {#if kind === 'quotation' && !sealed}
 	<section class="detail-card">
 		<div class="detail-card-head"><span class="detail-card-title">Payment schedule</span></div>
-		{#if savedSchedule}
-			<p class="field-hint">{paymentSchedule(savedSchedule).presetName ?? 'Saved payment schedule'}</p>
-		{:else if currency !== mainCurrency()}
+		{#if currency !== mainCurrency()}
 			<p class="card-empty">Payment schedules are available for quotations in the book currency.</p>
-		{:else if availablePresets.length}
+		{/if}
+		{#if savedSchedule || selectedPreset || availablePresets.length}
 			<div class="field">
 				<label class="field-label" for={id('payment-schedule')}>Preset</label>
 				<Select.Root type="single" bind:value={selectedPresetId}>
 					<Select.Trigger id={id('payment-schedule')} class="w-full">
-						{selectedPreset?.name ?? 'No payment schedule'}
+						{selectedPresetId === 'saved' ? savedScheduleLabel : selectedPreset?.name ?? 'No payment schedule'}
 					</Select.Trigger>
 					<Select.Content>
+						{#if savedSchedule}
+							<Select.Item value="saved" label={savedScheduleLabel} />
+						{/if}
 						<Select.Item value="none" label="No payment schedule" />
 						{#each availablePresets as preset (preset.id)}
 							<Select.Item value={preset.id} label={preset.name} />
@@ -456,16 +468,18 @@
 					</Select.Content>
 				</Select.Root>
 			</div>
-		{:else if canManagePresets}
-			<a class="text-sm underline" href={resolve('/(app)/settings/payment-schedules')}>Set up payment schedule presets</a>
-		{:else}
-			<p class="card-empty">No payment schedule presets are available.</p>
+		{:else if currency === mainCurrency()}
+			{#if canManagePresets}
+				<a class="text-sm underline" href={resolve('/(app)/settings/payment-schedules')}>Set up payment schedule presets</a>
+			{:else}
+				<p class="card-empty">No payment schedule presets are available.</p>
+			{/if}
 		{/if}
 		{#if schedule}
 			<PaymentScheduleTable terms={schedule} {currency} amounts={schedulePreview} />
 			{#if schedulePreview && !schedulePreview.ok}
 				<p class="field-hint">{schedulePreview.reason}</p>
-			{:else if !savedSchedule}
+			{:else if selectedPreset}
 				<p class="field-hint">The schedule is saved with this quotation.</p>
 			{/if}
 		{/if}

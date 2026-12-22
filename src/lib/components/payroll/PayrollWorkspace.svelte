@@ -221,7 +221,9 @@
           o.payeeContactId === payeeContactId && !!paymentAmounts[o.id]?.trim(),
       ),
   );
-  const review = $derived(form && "preview" in form ? form.preview : null);
+  const review = $derived(
+    form?.preview?.version === expectedVersion ? form?.preview : null,
+  );
   const errorMessage = $derived(form && "error" in form ? form.error : null);
   function edit(document: PageData["documents"][number], replace = false) {
     void goto(
@@ -1054,7 +1056,15 @@
                 deductions and manually entered amounts. Approval records the
                 payroll liability.</label
               >
-              <button class="btn-primary" type="submit">Approve payroll</button>
+              <button
+                class="btn-primary"
+                type="submit"
+                disabled={dirty || externalUpdate || saving}
+                >Approve payroll</button
+              >{#if dirty}<p class="field-hint">
+                  Save your changes and review the updated statement before
+                  approving.
+                </p>{/if}
             </form>
           </section>
         {/if}

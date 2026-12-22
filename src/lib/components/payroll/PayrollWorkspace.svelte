@@ -1710,7 +1710,6 @@
     margin-bottom: 0;
   }
   label.field > input:not([type="checkbox"]),
-  label.field > select,
   label.field > textarea {
     margin-top: 6px;
   }

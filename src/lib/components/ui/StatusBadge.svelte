@@ -13,8 +13,6 @@
   const byLabel: Record<string, Tone> = {
     "payroll-review": { label: "Review required", tone: "amber" },
     "payroll-balanced": { label: "Balanced", tone: "green" },
-    "payroll-mapped": { label: "Configured", tone: "green" },
-    "payroll-unmapped": { label: "Setup needed", tone: "gray" },
     "tax-draft": { label: "Draft", tone: "gray" },
     "tax-reviewed": { label: "Reviewed", tone: "blue" },
     "tax-finalised": { label: "Finalised", tone: "green" },

@@ -11,7 +11,6 @@ import {
   readPayroll,
   readPayrollSetup,
   savePayrollDraft,
-  savePayrollMapping,
   previewPayrollApproval,
   approvePayroll,
   recordPayrollPayment,
@@ -118,21 +117,6 @@ export const payrollActions: Actions = {
     const result = savePayrollDraft({ db, locals }, parsed.value);
     if (!result.ok) return respond(result);
     redirect(303, `/payroll/${result.value.id}`);
-  },
-  mapping: async ({ locals, request }) => {
-    const data = await request.formData();
-    return respond(
-      savePayrollMapping(
-        { db, locals },
-        {
-          kind: String(data.get("kind")),
-          expenseAccountId: Number(data.get("expenseAccountId")) || null,
-          liabilityAccountId: Number(data.get("liabilityAccountId")),
-          payeeContactId: Number(data.get("payeeContactId")) || null,
-        },
-      ),
-      "/payroll?view=setup",
-    );
   },
   preview: async ({ locals, request }) => {
     const data = await request.formData();

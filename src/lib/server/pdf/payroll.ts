@@ -1,7 +1,7 @@
 import PDFDocument from "pdfkit";
 import { registerPdfFonts } from "./fonts.js";
 import { formatMinor } from "../ledger/money.js";
-import { PAYROLL_LABELS } from "$lib/payroll.js";
+import { PAY_ITEM_LABELS } from "$lib/payroll.js";
 import type { payrollDocument } from "../queries/payroll.js";
 import { readPayroll } from "../application/payroll.js";
 import type { AppContext } from "../application/context.js";
@@ -84,14 +84,10 @@ export function payrollPdf(
     if (snapshot.draft.particulars) text(snapshot.draft.particulars);
     pdf.moveDown();
     text(`Gross wages: MYR ${formatMinor(snapshot.grossMinor)}`);
-    for (const component of snapshot.components) {
-      if (component.employeeMinor)
+    for (const item of snapshot.components) {
+      if (item.amountMinor)
         text(
-          `${PAYROLL_LABELS[component.kind]} employee deduction: MYR ${formatMinor(component.employeeMinor)}`,
-        );
-      if (component.employerMinor)
-        text(
-          `${PAYROLL_LABELS[component.kind]} employer contribution: MYR ${formatMinor(component.employerMinor)}`,
+          `${item.name} (${PAY_ITEM_LABELS[item.type]}): MYR ${formatMinor(item.amountMinor)}`,
         );
     }
     text(`Net wages: MYR ${formatMinor(snapshot.netMinor)}`);

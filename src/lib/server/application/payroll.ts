@@ -3,8 +3,9 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AccountSubType, AccountType, EntityType, Role } from "$lib/enums.js";
 import {
-  PAYROLL_KINDS,
-  PAYROLL_SCHEMES,
+  MAX_PAY_ITEMS,
+  PAY_ITEM_TYPES,
+  type PayItemType,
   payrollDraftSchema,
   type PayrollSnapshot,
 } from "$lib/payroll.js";
@@ -18,6 +19,7 @@ import {
   payrollControls,
   payrollDocuments,
   payrollHistory,
+  payrollItems,
   payrollMappings,
   payrollObligations,
   payrollPaymentRecords,
@@ -52,7 +54,8 @@ const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const id = z.number().int().positive();
 const mappingSchema = z.object({
-  kind: z.enum(PAYROLL_KINDS),
+  kind: z.string().trim().min(1).max(80).optional(),
+  label: z.string().trim().min(1).max(100),
   expenseAccountId: id.nullable(),
   liabilityAccountId: id,
   payeeContactId: id.nullable(),
@@ -182,7 +185,16 @@ export function readPayroll(
 
 export function readPayrollSetup(ctx: AppContext) {
   return perform(ctx, "read", () => ({
-    mappings: ctx.db.select().from(payrollMappings).all(),
+    mappings: ctx.db
+      .select()
+      .from(payrollMappings)
+      .orderBy(payrollMappings.label, payrollMappings.kind)
+      .all(),
+    items: ctx.db
+      .select()
+      .from(payrollItems)
+      .orderBy(payrollItems.name, payrollItems.id)
+      .all(),
     reconciliation: payrollReconciliation(ctx.db),
     workers: ctx.db
       .select({ id: contacts.id, name: contacts.legalName })
@@ -224,7 +236,10 @@ export function readPayrollSetup(ctx: AppContext) {
 
 export function savePayrollMapping(ctx: AppContext, input: unknown) {
   return perform(ctx, "settings", () => {
-    const mapping = parse(mappingSchema, input);
+    const fields = parse(mappingSchema, input);
+    const mapping = { ...fields, kind: fields.kind ?? randomUUID() };
+    if (mapping.kind !== "salary" && mapping.expenseAccountId)
+      return refuse("Set expense accounts on the pay items that use them.");
     const liability = activeAccount(
       ctx,
       mapping.liabilityAccountId,
@@ -268,7 +283,7 @@ export function savePayrollMapping(ctx: AppContext, input: unknown) {
           .where(eq(contacts.id, mapping.payeeContactId))
           .get())
     )
-      return refuse("Choose the agency contact for this scheme.");
+      return refuse("Choose the recipient for this remittance.");
     const control = ctx.db
       .select()
       .from(payrollControls)
@@ -276,7 +291,7 @@ export function savePayrollMapping(ctx: AppContext, input: unknown) {
       .get();
     if (control && control.kind !== mapping.kind)
       return refuse(
-        "Use a separate payroll liability account for each scheme.",
+        "Use a separate payroll liability account for each remittance group.",
       );
     if (!control) {
       if (
@@ -301,6 +316,111 @@ export function savePayrollMapping(ctx: AppContext, input: unknown) {
       .run();
     history(ctx, "mapping", null);
     return mapping;
+  });
+}
+
+const itemSchema = z.object({
+  id: z.string().min(1).max(80).optional(),
+  name: z.string().trim().min(1).max(100),
+  type: z.enum(PAY_ITEM_TYPES),
+  requiredReview: z.boolean(),
+  active: z.boolean(),
+  expenseAccountId: id.nullable(),
+  remittanceKey: z.string().min(1).max(80).nullable(),
+});
+
+export function savePayrollItem(ctx: AppContext, input: unknown) {
+  return perform(ctx, "settings", () => {
+    const item = parse(itemSchema, input);
+    if (item.id) {
+      const current = ctx.db
+        .select()
+        .from(payrollItems)
+        .where(eq(payrollItems.id, item.id))
+        .get();
+      if (!current) return refuse("That pay item no longer exists.");
+      if (current.type !== item.type)
+        return refuse("Create a new pay item to change its type.");
+    }
+    if (item.type === "deduction" && item.expenseAccountId)
+      return refuse("Employee deductions do not use an expense account.");
+    if (item.type === "earning" && item.remittanceKey)
+      return refuse("Earnings are paid to the employee.");
+    if (item.expenseAccountId)
+      activeAccount(ctx, item.expenseAccountId, AccountType.Expense);
+    if (
+      item.remittanceKey &&
+      (item.remittanceKey === "salary" ||
+        !ctx.db
+          .select()
+          .from(payrollMappings)
+          .where(eq(payrollMappings.kind, item.remittanceKey))
+          .get())
+    )
+      return refuse("Choose an existing remittance group.");
+    if (item.active && item.requiredReview) {
+      const required = ctx.db
+        .select({ id: payrollItems.id })
+        .from(payrollItems)
+        .where(
+          and(
+            eq(payrollItems.active, true),
+            eq(payrollItems.requiredReview, true),
+          ),
+        )
+        .all();
+      if (required.filter((row) => row.id !== item.id).length >= MAX_PAY_ITEMS)
+        return refuse(
+          "This book already has the maximum number of required pay items.",
+        );
+    }
+    const row = { ...item, id: item.id ?? randomUUID() };
+    ctx.db
+      .insert(payrollItems)
+      .values(row)
+      .onConflictDoUpdate({ target: payrollItems.id, set: row })
+      .run();
+    history(ctx, "pay_item", null);
+    return row;
+  });
+}
+
+// Stable template IDs make repeated installation safe even after renaming or archiving an item.
+const malaysiaTemplate: { id: string; name: string; type: PayItemType }[] = [
+  { id: "my-epf-employee", name: "EPF", type: "deduction" },
+  { id: "my-epf-employer", name: "EPF", type: "contribution" },
+  { id: "my-socso-employee", name: "SOCSO", type: "deduction" },
+  { id: "my-socso-employer", name: "SOCSO", type: "contribution" },
+  { id: "my-eis-employee", name: "EIS", type: "deduction" },
+  { id: "my-eis-employer", name: "EIS", type: "contribution" },
+  { id: "my-pcb", name: "PCB", type: "deduction" },
+];
+export function installMalaysiaPayrollTemplate(ctx: AppContext) {
+  return perform(ctx, "settings", () => {
+    const added = ctx.db
+      .insert(payrollItems)
+      .values(
+        malaysiaTemplate.map((item) => ({ ...item, requiredReview: true })),
+      )
+      .onConflictDoNothing({ target: payrollItems.id })
+      .returning({ id: payrollItems.id })
+      .all();
+    const required = ctx.db
+      .select({ id: payrollItems.id })
+      .from(payrollItems)
+      .where(
+        and(
+          eq(payrollItems.active, true),
+          eq(payrollItems.requiredReview, true),
+        ),
+      )
+      .all();
+    if (required.length > MAX_PAY_ITEMS)
+      return refuse(
+        "There are too many required pay items to add this template.",
+      );
+    if (added.length) history(ctx, "malaysia_template", null);
+    return { added: added.length };
   });
 }
 
@@ -399,45 +519,75 @@ function approval(ctx: AppContext, documentId: number) {
       "Approval requires an Individual contact with the Employee role.",
     );
   assertDatesOpen(ctx.db, [draft.accountingDate]);
-  const grossMinor = minor(draft.gross);
+  let grossMinor = minor(draft.gross);
+  let withheld = 0;
+  let employerContributions = 0;
+  const definitions = ctx.db
+    .select()
+    .from(payrollItems)
+    .where(eq(payrollItems.active, true))
+    .orderBy(payrollItems.id)
+    .all();
+  const lines = new Map(draft.items.map((line) => [line.itemId, line]));
+  const active = new Map(definitions.map((item) => [item.id, item]));
+  const missing = definitions.filter(
+    (item) => item.requiredReview && !lines.has(item.id),
+  );
+  if (missing.length)
+    return refuse(
+      `Review required pay items: ${missing.map((item) => item.name).join(", ")}.`,
+    );
+  const remittances = new Map<string, number>();
+  const components: PayrollSnapshot["components"] = [];
+  for (const line of draft.items) {
+    const item = active.get(line.itemId);
+    if (!item)
+      return refuse(
+        "Remove the unavailable pay item and review payroll again.",
+      );
+    const amountMinor =
+      line.assessment === "not_applicable" && !line.amount.trim()
+        ? 0
+        : minor(line.amount);
+    if (line.assessment === "not_applicable" && amountMinor)
+      return refuse(
+        `Clear the amount for ${item.name} when it does not apply.`,
+      );
+    if (!amountMinor && !line.reason)
+      return refuse(`Explain why ${item.name} has no amount.`);
+    if (amountMinor && item.type !== "deduction") {
+      if (!item.expenseAccountId)
+        return refuse(
+          `Set an expense account for ${item.name} in Payroll settings.`,
+        );
+      activeAccount(ctx, item.expenseAccountId, AccountType.Expense);
+    }
+    if (amountMinor && item.type !== "earning") {
+      if (!item.remittanceKey)
+        return refuse(
+          `Set a remittance group for ${item.name} in Payroll settings.`,
+        );
+      remittances.set(
+        item.remittanceKey,
+        safe((remittances.get(item.remittanceKey) ?? 0) + amountMinor),
+      );
+    }
+    if (item.type === "earning") grossMinor = safe(grossMinor + amountMinor);
+    if (item.type === "deduction") withheld = safe(withheld + amountMinor);
+    if (item.type === "contribution")
+      employerContributions = safe(employerContributions + amountMinor);
+    components.push({
+      itemId: item.id,
+      name: item.name,
+      type: item.type,
+      amountMinor,
+      expenseAccountId: item.expenseAccountId,
+      remittanceKey: item.remittanceKey,
+    });
+  }
   if (!grossMinor) return refuse("Gross wages must be greater than zero.");
-  let withheld = 0,
-    employerContributions = 0;
-  const components = PAYROLL_SCHEMES.map((kind) => {
-    const assessment = draft.schemes[kind];
-    const employeeMinor = minor(assessment.employee),
-      employerMinor = minor(assessment.employer);
-    if (assessment.applicability === "review_required")
-      return refuse(
-        `Resolve ${kind.toUpperCase()} applicability before approval.`,
-      );
-    if (
-      assessment.applicability === "not_applicable" &&
-      (employeeMinor || employerMinor || !assessment.reason)
-    )
-      return refuse(
-        `Explain ${kind.toUpperCase()} non-applicability and leave its amounts zero.`,
-      );
-    if (
-      assessment.applicability === "applicable" &&
-      !employeeMinor &&
-      !employerMinor &&
-      !assessment.reason
-    )
-      return refuse(
-        `Explain the zero amount for applicable ${kind.toUpperCase()}.`,
-      );
-    if (kind === "pcb" && employerMinor)
-      return refuse(
-        "PCB is an employee withholding, not an employer contribution.",
-      );
-    withheld = safe(withheld + employeeMinor);
-    employerContributions = safe(employerContributions + employerMinor);
-    return { kind, employeeMinor, employerMinor };
-  });
-  const netMinor = safe(grossMinor - withheld),
-    employerCostMinor = safe(grossMinor + employerContributions);
-  // Zero-net and advances need a reviewed deduction/exception policy first.
+  const netMinor = safe(grossMinor - withheld);
+  const employerCostMinor = safe(grossMinor + employerContributions);
   if (!netMinor)
     return refuse(
       "Zero-net payroll requires accountant review and is outside this release.",
@@ -446,13 +596,8 @@ function approval(ctx: AppContext, documentId: number) {
     return refuse(
       "The total exceeds the supported exact display amount range.",
     );
-  const needed = [
-    "salary" as const,
-    ...components
-      .filter((c) => c.employeeMinor || c.employerMinor)
-      .map((c) => c.kind),
-  ];
-  const mappings = needed.map((kind) => {
+  const amounts = new Map([["salary", netMinor], ...remittances]);
+  const mappings = [...amounts].map(([kind, amountMinor]) => {
     const mapping = ctx.db
       .select()
       .from(payrollMappings)
@@ -460,21 +605,16 @@ function approval(ctx: AppContext, documentId: number) {
       .get();
     if (!mapping)
       return refuse(
-        `Configure the ${kind.toUpperCase()} accounts before approval.`,
+        "Configure the wage accounts and remittance groups in Payroll settings before approval.",
       );
     const liability = activeAccount(
       ctx,
       mapping.liabilityAccountId,
       AccountType.Liability,
     );
-    const needsExpense =
-      kind === "salary" ||
-      components.find((c) => c.kind === kind)!.employerMinor > 0;
-    if (needsExpense) {
+    if (kind === "salary") {
       if (!mapping.expenseAccountId)
-        return refuse(
-          `Configure an expense account for ${kind.toUpperCase()}.`,
-        );
+        return refuse("Set a wage expense account in Payroll settings.");
       activeAccount(ctx, mapping.expenseAccountId, AccountType.Expense);
     }
     const payee = mapping.payeeContactId
@@ -485,9 +625,10 @@ function approval(ctx: AppContext, documentId: number) {
           .get()
       : null;
     if (kind !== "salary" && !payee)
-      return refuse("The scheme payee no longer exists.");
+      return refuse("The remittance recipient no longer exists.");
     return {
       ...mapping,
+      amountMinor,
       accountName: liability.name,
       payeeName: payee?.legalName ?? null,
     };
@@ -501,7 +642,7 @@ function approval(ctx: AppContext, documentId: number) {
   if (!employer.name)
     return refuse("Set the employer's company name before approving payroll.");
   const snapshot: PayrollSnapshot = {
-    version: 1,
+    version: 2,
     reference: "",
     draft,
     employer,
@@ -523,6 +664,9 @@ function approval(ctx: AppContext, documentId: number) {
       version: document.version,
       snapshot,
       closedThrough: closedThrough(ctx.db),
+      requiredItems: definitions
+        .filter((item) => item.requiredReview)
+        .map((item) => item.id),
     }),
   };
 }
@@ -571,23 +715,27 @@ export function approvePayroll(ctx: AppContext, input: unknown) {
       reference: `PAYROLL/${nextNumber(ctx.db, "payroll", existing.draft.accountingDate)}`,
     };
     const salary = snapshot.mappings.find((m) => m.kind === "salary")!;
-    const movements = [
-      { accountId: salary.expenseAccountId!, amountMinor: snapshot.grossMinor },
-      { accountId: salary.liabilityAccountId, amountMinor: -snapshot.netMinor },
-    ];
-    for (const component of snapshot.components) {
-      if (!component.employeeMinor && !component.employerMinor) continue;
-      const mapping = snapshot.mappings.find((m) => m.kind === component.kind)!;
-      if (component.employerMinor)
-        movements.push({
-          accountId: mapping.expenseAccountId!,
-          amountMinor: component.employerMinor,
-        });
-      movements.push({
-        accountId: mapping.liabilityAccountId,
-        amountMinor: -(component.employeeMinor + component.employerMinor),
-      });
+    const baseMinor = minor(snapshot.draft.gross);
+    const expenses = new Map<number, number>();
+    if (baseMinor) expenses.set(salary.expenseAccountId!, baseMinor);
+    for (const item of snapshot.components) {
+      if (!item.amountMinor || item.type === "deduction") continue;
+      const accountId = item.expenseAccountId!;
+      expenses.set(
+        accountId,
+        safe((expenses.get(accountId) ?? 0) + item.amountMinor),
+      );
     }
+    const movements = [
+      ...[...expenses].map(([accountId, amountMinor]) => ({
+        accountId,
+        amountMinor,
+      })),
+      ...snapshot.mappings.map((mapping) => ({
+        accountId: mapping.liabilityAccountId,
+        amountMinor: -mapping.amountMinor,
+      })),
+    ];
     const record = must(
       createRecord(
         ctx.db,

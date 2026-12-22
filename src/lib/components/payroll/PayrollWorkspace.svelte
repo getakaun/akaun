@@ -4,12 +4,12 @@
   import { enhance } from "$app/forms";
   import { invalidateAll, goto, replaceState } from "$app/navigation";
   import {
-    PAYROLL_KINDS,
-    PAYROLL_SCHEMES,
-    PAYROLL_LABELS,
-    emptyPayrollSchemes,
+    MAX_PAY_ITEMS,
+    PAY_ITEM_LABELS,
     type PayrollDraft,
+    type PayrollLine,
   } from "$lib/payroll.js";
+  import { parseMinor } from "$lib/money-input.js";
   import { AccountType, AccountSubType } from "$lib/enums.js";
   import { localToday } from "$lib/local-date.js";
   import { SvelteURL, SvelteURLSearchParams } from "svelte/reactivity";
@@ -48,8 +48,13 @@
       cutoffReviewed: false,
       gross: "",
       particulars: "",
-      schemes: emptyPayrollSchemes(),
+      items: data.items
+        .filter((item) => item.active && item.requiredReview)
+        .map((item) => blankItem(item.id)),
     };
+  }
+  function blankItem(itemId: string): PayrollLine {
+    return { itemId, amount: "", assessment: "amount", reason: "" };
   }
   function copyDraft(value: PayrollDraft): PayrollDraft {
     return structuredClone($state.snapshot(value));
@@ -68,6 +73,41 @@
     untrack(() => copyDraft(initialDocument?.draft ?? blank())),
   );
   let draft = $state<PayrollDraft>(untrack(() => copyDraft(initialDraft)));
+  const itemById = $derived(new Map(data.items.map((item) => [item.id, item])));
+  const addableItems = $derived(
+    data.items.filter(
+      (item) =>
+        item.active && !draft.items.some((line) => line.itemId === item.id),
+    ),
+  );
+  const draftTotals = $derived.by(() => {
+    const base = parseMinor(draft.gross);
+    let gross = base.ok && base.minor >= 0 ? base.minor : 0;
+    let deductions = 0;
+    let contributions = 0;
+    for (const line of draft.items) {
+      if (line.assessment === "not_applicable") continue;
+      const amount = parseMinor(line.amount);
+      if (!amount.ok || amount.minor < 0) continue;
+      switch (itemById.get(line.itemId)?.type) {
+        case "earning":
+          gross += amount.minor;
+          break;
+        case "deduction":
+          deductions += amount.minor;
+          break;
+        case "contribution":
+          contributions += amount.minor;
+          break;
+      }
+    }
+    return {
+      gross,
+      deductions,
+      net: gross - deductions,
+      cost: gross + contributions,
+    };
+  });
   let saving = $state(false);
   let saved = $state(false);
   let draftForm = $state<HTMLFormElement>();
@@ -123,7 +163,6 @@
       "documents",
       "reconciliation",
       ...(data.permissions.pay ? ["payments"] : []),
-      ...(data.permissions.settings ? ["setup"] : []),
     ].includes(requestedView)
       ? requestedView
       : "documents",
@@ -175,20 +214,6 @@
   let paymentReference = $state("");
   let paymentAmounts = $state<Record<number, string>>({});
   let confirmDuplicate = $state(false);
-  const expenses = $derived(
-    data.accounts.filter((a) => a.type === AccountType.Expense),
-  );
-  const liabilities = $derived(
-    data.accounts.filter(
-      (a) =>
-        a.type === AccountType.Liability &&
-        [
-          AccountSubType.AccruedLiabilities,
-          AccountSubType.OtherCurrentLiability,
-          AccountSubType.TaxPayable,
-        ].includes(a.subType as 10),
-    ),
-  );
   const banks = $derived(
     data.accounts.filter(
       (a) => a.type === AccountType.Asset && a.subType === AccountSubType.Bank,
@@ -207,21 +232,35 @@
           ...o,
           reference: d.reference!,
           worker: d.snapshot!.worker.name,
+          label: obligationLabel(d, o.kind),
         })),
     ),
   );
+  function obligationLabel(
+    document: PageData["documents"][number],
+    kind: string,
+  ) {
+    return (
+      document.snapshot?.mappings.find((mapping) => mapping.kind === kind)
+        ?.label || (kind === "salary" ? "Wages" : kind)
+    );
+  }
   const payees = $derived([
     ...new Map(
-      obligations.map((o) => {
+      obligations.map((obligation) => {
         const document = paymentDocuments.find((d) =>
-          d.obligations.some((v) => v.id === o.id),
+          d.obligations.some((row) => row.id === obligation.id),
         )!;
         const name =
-          o.kind === "salary"
-            ? o.worker
-            : document.snapshot!.mappings.find((m) => m.kind === o.kind)!
-                .payeeName!;
-        return [o.payeeContactId, { id: o.payeeContactId, name }];
+          obligation.kind === "salary"
+            ? obligation.worker
+            : document.snapshot!.mappings.find(
+                (mapping) => mapping.kind === obligation.kind,
+              )!.payeeName!;
+        return [
+          obligation.payeeContactId,
+          { id: obligation.payeeContactId, name },
+        ];
       }),
     ).values(),
   ]);
@@ -274,7 +313,85 @@
         onclick={() => (refreshOpen = true)}>Load latest</button
       >
     </div>{/if}{/snippet}
-<div class="payroll-workspace">
+{#snippet payrollRail()}
+  {#if selected && !selected.accrualRecordId}<section class="detail-card">
+      <div class="detail-card-head">
+        <h2 class="detail-card-title">Approval</h2>
+      </div>
+      <p class="card-empty">
+        Save any changes before reviewing the wage statement. Approval freezes
+        its particulars and records the liability.
+      </p>
+      {#if data.permissions.approve}<form
+          method="POST"
+          action="?/preview"
+          use:enhance={() => {
+            reviewing = true;
+            return async ({ result, update }) => {
+              await update();
+              reviewing = false;
+              if (result.type === "success") {
+                await tick();
+                reviewPanel?.focus({ preventScroll: true });
+                reviewPanel?.scrollIntoView({ block: "start" });
+              }
+            };
+          }}
+        >
+          <input type="hidden" name="documentId" value={selected.id} /><button
+            class="btn-primary"
+            type="submit"
+            disabled={dirty || saving || externalUpdate || reviewing}
+            >{reviewing ? "Preparing review…" : "Review approval"}
+            <ArrowRight size={14} /></button
+          >
+        </form>{/if}
+    </section>{/if}
+  {#if selected?.snapshot && !selected.voided}<section class="detail-card">
+      <div class="detail-card-head">
+        <h2 class="detail-card-title">Payment overview</h2>
+      </div>
+      <div class="detail-amount">
+        <span class="detail-amount-cur">MYR</span><span
+          class="detail-amount-val num">{money(selected.outstandingMinor)}</span
+        >
+      </div>
+      <p class="card-empty">Outstanding wages and contributions</p>
+      {#if data.permissions.pay && selected.outstandingMinor > 0}<a
+          class="btn-primary"
+          href={resolve(`/payroll?view=payments&payroll=${selected.id}`)}
+          >Record payment <ArrowRight size={14} /></a
+        >{/if}
+    </section>{/if}
+  <section class="detail-card">
+    <div class="detail-card-head">
+      <h2 class="detail-card-title">
+        {draftMode ? "Before you approve" : "Payroll record"}
+      </h2>
+    </div>
+    <div class="payroll-note compact">
+      <ShieldCheck size={18} />
+      <p>
+        {draftMode
+          ? "Review the amounts and applicability of any required pay items. Enter amounts from your payroll calculation."
+          : "Issued wage particulars are frozen. The payment view updates as completed transfers are recorded."}
+      </p>
+    </div>
+    {#if data.permissions.settings && draftMode}<a
+        class="payroll-link"
+        href={resolve("/(app)/settings/payroll")}
+        >Payroll settings <ArrowRight size={13} /></a
+      >{/if}
+  </section>
+  {#if selected}
+    <section class="detail-card">
+      <h2 class="detail-card-title">Document activity</h2>
+      {#each selected.history as h (h.id)}<p class="mt-1 text-sm">
+          {h.createdAt} · {h.action}{h.reason ? ` · ${h.reason}` : ""}
+        </p>{/each}
+    </section>{/if}
+{/snippet}
+<div class="payroll-workspace" class:create-payroll={data.mode === "create"}>
   {#if data.mode === "list"}
     <div class="screen">
       <header class="topbar">
@@ -295,7 +412,7 @@
         <div class="page-inner payroll-inner">
           {@render errorBanner()}
           <nav class="status-tabs payroll-tabs" aria-label="Payroll workspace">
-            {#each [{ key: "documents", label: "Documents" }, ...(data.permissions.pay ? [{ key: "payments", label: "Payments" }] : []), ...(data.permissions.settings ? [{ key: "setup", label: "Account setup" }] : []), { key: "reconciliation", label: "Reconciliation" }] as tab (tab.key)}<a
+            {#each [{ key: "documents", label: "Documents" }, ...(data.permissions.pay ? [{ key: "payments", label: "Payments" }] : []), { key: "reconciliation", label: "Reconciliation" }] as tab (tab.key)}<a
                 class="status-tab"
                 class:active={view === tab.key}
                 aria-current={view === tab.key ? "page" : undefined}
@@ -309,94 +426,7 @@
                   >{/if}</a
               >{/each}
           </nav>
-          {#if view === "setup" && data.permissions.settings}
-            <div class="workspace-intro">
-              <h2>Set up payroll accounts</h2>
-              <p>
-                Map wages and each contribution to the accounts and payees your
-                business uses.
-              </p>
-            </div>
-            <section class="detail-card">
-              <div class="detail-card-head">
-                <h2 class="detail-card-title">Payroll accounts</h2>
-              </div>
-              <p class="text-muted-foreground my-3 text-sm">
-                Choose existing accounts. Payroll liabilities must be separate
-                current-liability accounts without previous entries. Add any
-                missing accounts in Accounts first.
-              </p>
-              {#each PAYROLL_KINDS as kind (kind)}
-                {@const mapping = data.mappings.find((m) => m.kind === kind)}
-                <form
-                  method="POST"
-                  action="?/mapping"
-                  use:enhance
-                  class="mapping-form"
-                >
-                  <input type="hidden" name="kind" value={kind} />
-                  <div class="mapping-title">
-                    <strong>{PAYROLL_LABELS[kind]}</strong><StatusBadge
-                      status={mapping ? "payroll-mapped" : "payroll-unmapped"}
-                    />
-                  </div>
-                  <label class="text-sm field"
-                    >{PAYROLL_LABELS[kind]} expense
-                    <select
-                      class="form-input"
-                      name="expenseAccountId"
-                      value={mapping?.expenseAccountId ?? ""}
-                      required={kind === "salary"}
-                    >
-                      <option value=""
-                        >{kind === "salary"
-                          ? "Choose wages expense"
-                          : "No employer expense"}</option
-                      >
-                      {#each expenses as a (a.id)}<option value={a.id}
-                          >{a.name}</option
-                        >{/each}
-                    </select>
-                  </label>
-                  <label class="text-sm field"
-                    >Liability
-                    <select
-                      class="form-input"
-                      name="liabilityAccountId"
-                      value={mapping?.liabilityAccountId ?? ""}
-                      required
-                    >
-                      <option value="">Choose payroll liability</option>
-                      {#each liabilities as a (a.id)}<option value={a.id}
-                          >{a.name}</option
-                        >{/each}
-                    </select>
-                  </label>
-                  {#if kind !== "salary"}
-                    <label class="text-sm field"
-                      >Agency payee
-                      <select
-                        class="form-input"
-                        name="payeeContactId"
-                        value={mapping?.payeeContactId ?? ""}
-                        required
-                      >
-                        <option value="">Choose contact</option>
-                        {#each data.payees as payee (payee.id)}<option
-                            value={payee.id}>{payee.name}</option
-                          >{/each}
-                      </select>
-                    </label>
-                  {:else}<p class="self-center text-sm">
-                      The worker receives salary.
-                    </p>{/if}
-                  <button class="self-end btn-outline btn-sm" type="submit"
-                    >Save {PAYROLL_LABELS[kind]} mapping</button
-                  >
-                </form>
-              {/each}
-            </section>
-          {:else if view === "payments" && data.permissions.pay}
+          {#if view === "payments" && data.permissions.pay}
             <div class="workspace-intro">
               <h2>Record a payment</h2>
               <p>
@@ -505,9 +535,8 @@
                     </div>{/if}
                   {#each obligations.filter((o) => o.payeeContactId === payeeContactId) as obligation (obligation.id)}<label
                       class="field"
-                      >{obligation.worker} · {obligation.reference} · {PAYROLL_LABELS[
-                        obligation.kind
-                      ]} · MYR {money(obligation.outstandingMinor)} outstanding<input
+                      >{obligation.worker} · {obligation.reference} · {obligation.label}
+                      · MYR {money(obligation.outstandingMinor)} outstanding<input
                         class="form-input"
                         bind:value={paymentAmounts[obligation.id]}
                         inputmode="decimal"
@@ -635,7 +664,7 @@
                     account.{#if data.permissions.settings}
                       <a
                         class="payroll-link"
-                        href={resolve("/payroll?view=setup")}
+                        href={resolve("/(app)/settings/payroll")}
                         >Set up accounts <ArrowRight size={13} /></a
                       >{/if}
                   </p>
@@ -776,6 +805,7 @@
     </div>
   {:else}
     <DetailPage
+      rail={data.mode === "create" ? undefined : payrollRail}
       backHref={resolve("/payroll")}
       backLabel="Payroll"
       {dirty}
@@ -821,177 +851,225 @@
             class="btn-primary btn-sm"
             onclick={() => edit(selected!, true)}>Prepare replacement</button
           >{/if}{/snippet}
-      {#snippet main()}{@render errorBanner()}{#if draftMode}<section
-            class="detail-card"
+      {#snippet main()}{@render errorBanner()}{#if draftMode}
+          <form
+            bind:this={draftForm}
+            method="POST"
+            action="?/save"
+            use:enhance={() => {
+              saving = true;
+              return async ({ result, update }) => {
+                if (result.type === "redirect") saved = true;
+                await update();
+                if (result.type === "redirect") {
+                  initialDraft = copyDraft(data.editorDocument?.draft ?? draft);
+                  draft = copyDraft(initialDraft);
+                  expectedVersion = data.editorDocument?.version;
+                  saved = false;
+                }
+                saving = false;
+              };
+            }}
+            class="payroll-form"
           >
-            <div class="detail-card-head">
-              <h2 class="detail-card-title">Employee and wages</h2>
-            </div>
-            <form
-              bind:this={draftForm}
-              method="POST"
-              action="?/save"
-              use:enhance={() => {
-                saving = true;
-                return async ({ result, update }) => {
-                  if (result.type === "redirect") saved = true;
-                  await update();
-                  if (result.type === "redirect") {
-                    initialDraft = copyDraft(
-                      data.editorDocument?.draft ?? draft,
-                    );
-                    draft = copyDraft(initialDraft);
-                    expectedVersion = data.editorDocument?.version;
-                    saved = false;
-                  }
-                  saving = false;
-                };
-              }}
-              class="payroll-form"
-            >
-              {#if !data.workers.length}<div class="payroll-note">
-                  <FileText size={18} />
-                  <p>
-                    No employees are available. Add an Individual contact with
-                    the Employee role in Contacts before preparing a wage
-                    statement.
-                  </p>
-                </div>{/if}
-              <fieldset
-                disabled={!data.permissions.draft || saving}
-                class="payroll-fields"
-              >
-                <input
-                  type="hidden"
-                  name="payload"
-                  value={JSON.stringify({
-                    documentId: editingId,
-                    expectedVersion,
-                    replacesId,
-                    draft,
-                  })}
-                />
-                <div class="grid gap-4 md:grid-cols-2">
-                  <label class="field"
-                    >Employee
-                    <select
-                      class="form-input"
-                      bind:value={draft.workerId}
-                      required
-                      ><option value={0}>Choose employee</option
-                      >{#each data.workers as worker (worker.id)}<option
-                          value={worker.id}>{worker.name}</option
-                        >{/each}</select
-                    >
-                  </label>
-                  <label class="field"
-                    >Gross fixed wages (MYR)<input
-                      class="form-input"
-                      bind:value={draft.gross}
-                      inputmode="decimal"
-                      required
-                      placeholder="100.00"
-                    /></label
-                  >
-                  <div class="field">
-                    <span class="field-label" id="periodStart-label"
-                      >Period start</span
-                    ><DatePicker
-                      labelledBy="periodStart-label"
-                      bind:value={draft.periodStart}
-                    />
-                  </div>
-                  <div class="field">
-                    <span class="field-label" id="periodEnd-label"
-                      >Period end</span
-                    ><DatePicker
-                      labelledBy="periodEnd-label"
-                      bind:value={draft.periodEnd}
-                    />
-                  </div>
-                  <div class="field">
-                    <span class="field-label" id="accountingDate-label"
-                      >Accounting date</span
-                    ><DatePicker
-                      labelledBy="accountingDate-label"
-                      bind:value={draft.accountingDate}
-                    />
-                  </div>
-                </div>
-                {#if draft.periodStart.slice(0, 7) !== draft.periodEnd.slice(0, 7)}<label
-                    class="flex items-start gap-2 field"
-                    ><input
-                      class="payroll-check"
-                      type="checkbox"
-                      bind:checked={draft.cutoffReviewed}
-                    />I reviewed reporting-month cut-off for this cross-month
-                    period and arranged any necessary accrual split.</label
-                  >{/if}
-                <label class="field"
-                  >Wage particulars<textarea
-                    class="form-input"
-                    bind:value={draft.particulars}
-                    maxlength="2000"
-                    rows="3"
-                    placeholder="Required wage particulars and earning details"
-                  ></textarea></label
-                >
-                <section class="contributions">
-                  <h3 class="section-heading">Deductions and contributions</h3>
-                  <p class="text-muted-foreground my-3 text-sm">
-                    Review every scheme. Enter reviewed amounts manually;
-                    payroll does not calculate statutory contributions.
-                    Non-applicability and applicable zero amounts need a reason.
-                  </p>
-                  {#each PAYROLL_SCHEMES as kind (kind)}
-                    <fieldset class="scheme-card">
-                      <legend class="mb-2 font-medium"
-                        >{PAYROLL_LABELS[kind]}</legend
-                      >
-                      <label class="field"
-                        >Applicability<select
-                          class="form-input"
-                          bind:value={draft.schemes[kind].applicability}
-                          ><option value="review_required"
-                            >Review required</option
-                          ><option value="applicable">Applicable</option><option
-                            value="not_applicable">Not applicable</option
-                          ></select
-                        ></label
-                      >
-                      <label class="field"
-                        >Employee deduction (MYR)<input
-                          class="form-input"
-                          bind:value={draft.schemes[kind].employee}
-                          inputmode="decimal"
-                          required
-                        /></label
-                      >
-                      {#if kind !== "pcb"}<label class="field"
-                          >Employer contribution (MYR)<input
-                            class="form-input"
-                            bind:value={draft.schemes[kind].employer}
-                            inputmode="decimal"
-                            required
-                          /></label
-                        >{/if}
-                      <label class="scheme-reason field"
-                        >Assessment reason<input
-                          class="form-input"
-                          bind:value={draft.schemes[kind].reason}
-                          maxlength="500"
-                        /></label
-                      >
-                    </fieldset>
-                  {/each}
-                </section>
-                <p class="text-muted-foreground text-sm">
-                  Saving a draft creates no accounting entry. Approval is a
-                  separate reviewed step.
+            {#if !data.workers.length}<div class="payroll-note">
+                <FileText size={18} />
+                <p>
+                  No employees are available. Add an Individual contact with the
+                  Employee role in Contacts before preparing a wage statement.
                 </p>
-              </fieldset>
-            </form>
-          </section>{/if}
+              </div>{/if}
+            <fieldset
+              disabled={!data.permissions.draft || saving}
+              class="payroll-fields"
+            >
+              <input
+                type="hidden"
+                name="payload"
+                value={JSON.stringify({
+                  documentId: editingId,
+                  expectedVersion,
+                  replacesId,
+                  draft,
+                })}
+              />
+              <div class="grid gap-4 md:grid-cols-2">
+                <label class="field"
+                  >Employee
+                  <select
+                    class="form-input"
+                    bind:value={draft.workerId}
+                    required
+                    ><option value={0}>Choose employee</option
+                    >{#each data.workers as worker (worker.id)}<option
+                        value={worker.id}>{worker.name}</option
+                      >{/each}</select
+                  >
+                </label>
+                <label class="field"
+                  >Base wages (MYR)<input
+                    class="form-input"
+                    bind:value={draft.gross}
+                    inputmode="decimal"
+                    required
+                    placeholder="100.00"
+                  /></label
+                >
+                <div class="field">
+                  <span class="field-label" id="periodStart-label"
+                    >Period start</span
+                  ><DatePicker
+                    labelledBy="periodStart-label"
+                    bind:value={draft.periodStart}
+                  />
+                </div>
+                <div class="field">
+                  <span class="field-label" id="periodEnd-label"
+                    >Period end</span
+                  ><DatePicker
+                    labelledBy="periodEnd-label"
+                    bind:value={draft.periodEnd}
+                  />
+                </div>
+                <div class="field">
+                  <span class="field-label" id="accountingDate-label"
+                    >Accounting date</span
+                  ><DatePicker
+                    labelledBy="accountingDate-label"
+                    bind:value={draft.accountingDate}
+                  />
+                </div>
+              </div>
+              {#if draft.periodStart.slice(0, 7) !== draft.periodEnd.slice(0, 7)}<label
+                  class="flex items-start gap-2 field"
+                  ><input
+                    class="payroll-check"
+                    type="checkbox"
+                    bind:checked={draft.cutoffReviewed}
+                  />I reviewed reporting-month cut-off for this cross-month
+                  period and arranged any necessary accrual split.</label
+                >{/if}
+              <label class="field"
+                >Wage particulars<textarea
+                  class="form-input"
+                  bind:value={draft.particulars}
+                  maxlength="2000"
+                  rows="3"
+                  placeholder="Required wage particulars and earning details"
+                ></textarea></label
+              >
+              <div class="pay-items">
+                <div class="pay-items-heading">
+                  <h2>Pay items</h2>
+                  {#if addableItems.length && draft.items.length < MAX_PAY_ITEMS}
+                    <select
+                      class="form-input add-item"
+                      aria-label="Add pay item"
+                      value=""
+                      onchange={(event) => {
+                        const itemId = event.currentTarget.value;
+                        if (itemId) draft.items.push(blankItem(itemId));
+                        event.currentTarget.value = "";
+                      }}
+                    >
+                      <option value="">Add pay item…</option>
+                      {#each addableItems as item (item.id)}<option
+                          value={item.id}
+                          >{item.name} · {PAY_ITEM_LABELS[item.type]}</option
+                        >{/each}
+                    </select>
+                  {/if}
+                </div>
+                {#each draft.items as line, index (line.itemId)}
+                  {@const item = itemById.get(line.itemId)}
+                  {@const amount = parseMinor(line.amount)}
+                  <div class="pay-item-row">
+                    <div>
+                      <strong>{item?.name ?? "Unavailable item"}</strong>
+                      <p class="field-hint">
+                        {item
+                          ? PAY_ITEM_LABELS[item.type]
+                          : "Remove this item before approval."}{#if item && !item.active}
+                          · Archived{/if}
+                      </p>
+                    </div>
+                    <div class="pay-item-value">
+                      {#if line.assessment === "amount"}<input
+                          class="form-input"
+                          bind:value={line.amount}
+                          inputmode="decimal"
+                          maxlength="30"
+                          placeholder="0.00"
+                          aria-label={`Amount for ${item?.name ?? "pay item"} ${item ? PAY_ITEM_LABELS[item.type] : ""}`}
+                        />
+                      {:else}<span class="field-hint">Does not apply</span>{/if}
+                    </div>
+                    <div class="pay-item-actions">
+                      {#if item?.active && item.requiredReview}<button
+                          type="button"
+                          class="btn-outline btn-sm"
+                          onclick={() => {
+                            line.assessment =
+                              line.assessment === "amount"
+                                ? "not_applicable"
+                                : "amount";
+                            line.amount = "";
+                            line.reason = "";
+                          }}
+                          >{line.assessment === "amount"
+                            ? "Does not apply"
+                            : "Enter amount"}</button
+                        >
+                      {:else}<button
+                          type="button"
+                          class="btn-ghost btn-sm"
+                          onclick={() => draft.items.splice(index, 1)}
+                          aria-label={`Remove ${item?.name ?? "pay item"}`}
+                          >Remove</button
+                        >{/if}
+                    </div>
+                    {#if line.assessment === "not_applicable" || (amount.ok && amount.minor === 0)}
+                      <label class="field pay-item-reason"
+                        >Reason<input
+                          class="form-input"
+                          bind:value={line.reason}
+                          maxlength="500"
+                          placeholder="Explain why there is no amount"
+                        /></label
+                      >
+                    {/if}
+                  </div>
+                {:else}<p class="field-hint">
+                    {data.items.some((item) => item.active)
+                      ? "Add any earnings, deductions or employer contributions for this period."
+                      : "No pay items are configured. Base wages can be prepared on their own."}
+                  </p>{/each}
+                {#if !data.items.some((item) => item.active) && data.permissions.settings}<a
+                    class="payroll-link"
+                    href={resolve("/(app)/settings/payroll")}
+                    >Configure pay items <ArrowRight size={13} /></a
+                  >{/if}
+              </div>
+              <dl class="draft-totals">
+                <div>
+                  <dt>Gross pay</dt>
+                  <dd>MYR {money(draftTotals.gross)}</dd>
+                </div>
+                <div>
+                  <dt>Deductions</dt>
+                  <dd>MYR {money(draftTotals.deductions)}</dd>
+                </div>
+                <div>
+                  <dt>Net pay</dt>
+                  <dd>MYR {money(draftTotals.net)}</dd>
+                </div>
+                <div>
+                  <dt>Employer cost</dt>
+                  <dd>MYR {money(draftTotals.cost)}</dd>
+                </div>
+              </dl>
+            </fieldset>
+          </form>{/if}
         {#if review && form && "documentId" in form}
           <section
             class="detail-card approval-review"
@@ -1019,31 +1097,28 @@
                 <dd>MYR {money(review.snapshot.employerCostMinor)}</dd>
               </div>
             </dl>
-            {#each review.snapshot.components as component (component.kind)}<p
-                class="text-sm"
-              >
-                {PAYROLL_LABELS[component.kind]}: employee {money(
-                  component.employeeMinor,
-                )} · employer {money(component.employerMinor)}
-              </p>{/each}
             <p class="mt-3 text-sm">
-              Employer: {review.snapshot.employer.name} · {review.snapshot
-                .employer.registrationNo}
+              Employer: {review.snapshot.employer.name}
             </p>
             <p class="whitespace-pre-wrap text-sm">
               {review.snapshot.draft.particulars}
             </p>
-            {#each PAYROLL_SCHEMES as kind (kind)}<p class="text-sm">
-                {PAYROLL_LABELS[kind]} assessment: {review.snapshot.draft.schemes[
-                  kind
-                ].applicability.replaceAll("_", " ")} · {review.snapshot.draft
-                  .schemes[kind].reason}
-              </p>{/each}
+            {#each review.snapshot.components as item (item.itemId)}
+              {@const line = review.snapshot.draft.items.find(
+                (line) => line.itemId === item.itemId,
+              )}
+              <p class="text-sm">
+                {item.name} · {PAY_ITEM_LABELS[item.type]} · {line?.assessment ===
+                "not_applicable"
+                  ? "Does not apply"
+                  : `MYR ${money(item.amountMinor)}`}{#if line?.reason}
+                  · {line.reason}{/if}
+              </p>
+            {/each}
             {#each review.snapshot.mappings as mapping (mapping.kind)}
               <p class="mt-1 text-sm">
-                {PAYROLL_LABELS[mapping.kind]} liability: {mapping.accountName} ·
-                Payee:
-                {mapping.payeeName ?? review.snapshot.worker.name}
+                {mapping.label || mapping.kind}: {mapping.accountName} · {mapping.payeeName ??
+                  review.snapshot.worker.name}
               </p>
             {/each}
             <form
@@ -1127,29 +1202,34 @@
                     <dd>{selected.snapshot.employer.name}</dd>
                   </div>
                 </dl>
-                <div class="table-card">
-                  <table class="rep-table">
-                    <thead
-                      ><tr
-                        ><th>Contribution</th><th class="num">Employee (MYR)</th
-                        ><th class="num">Employer (MYR)</th></tr
-                      ></thead
-                    ><tbody
-                      >{#each selected.snapshot.components as component (component.kind)}<tr
-                          ><td>{PAYROLL_LABELS[component.kind]}</td><td
-                            class="num">{money(component.employeeMinor)}</td
-                          ><td class="num">{money(component.employerMinor)}</td
+                {#if selected.snapshot.components.some((item) => item.amountMinor > 0)}
+                  <div class="table-card">
+                    <table class="rep-table">
+                      <thead
+                        ><tr
+                          ><th>Pay item</th><th>Type</th><th class="num"
+                            >Amount (MYR)</th
                           ></tr
-                        >{/each}</tbody
-                    >
-                  </table>
-                </div>
+                        ></thead
+                      >
+                      <tbody
+                        >{#each selected.snapshot.components.filter((item) => item.amountMinor > 0) as item (item.itemId)}
+                          <tr
+                            ><td>{item.name}</td><td
+                              >{PAY_ITEM_LABELS[item.type]}</td
+                            ><td class="num">{money(item.amountMinor)}</td></tr
+                          >
+                        {/each}</tbody
+                      >
+                    </table>
+                  </div>
+                {/if}
               {/if}
               <h3 class="section-heading">Outstanding obligations</h3>
               {#each selected.obligations as obligation (obligation.id)}<p
                   class="mt-2"
                 >
-                  {PAYROLL_LABELS[obligation.kind]}: MYR {money(
+                  {obligationLabel(selected, obligation.kind)}: MYR {money(
                     obligation.outstandingMinor,
                   )} outstanding of {money(obligation.amountMinor)}
                 </p>{/each}
@@ -1244,91 +1324,6 @@
             </section>
           {/if}
         {/if}{/snippet}
-      {#snippet rail()}
-        {#if selected && !selected.accrualRecordId}<section class="detail-card">
-            <div class="detail-card-head">
-              <h2 class="detail-card-title">Approval</h2>
-            </div>
-            <p class="card-empty">
-              Save any changes before reviewing the wage statement. Approval
-              freezes its particulars and records the liability.
-            </p>
-            {#if data.permissions.approve}<form
-                method="POST"
-                action="?/preview"
-                use:enhance={() => {
-                  reviewing = true;
-                  return async ({ result, update }) => {
-                    await update();
-                    reviewing = false;
-                    if (result.type === "success") {
-                      await tick();
-                      reviewPanel?.focus({ preventScroll: true });
-                      reviewPanel?.scrollIntoView({ block: "start" });
-                    }
-                  };
-                }}
-              >
-                <input
-                  type="hidden"
-                  name="documentId"
-                  value={selected.id}
-                /><button
-                  class="btn-primary"
-                  type="submit"
-                  disabled={dirty || saving || externalUpdate || reviewing}
-                  >{reviewing ? "Preparing review…" : "Review approval"}
-                  <ArrowRight size={14} /></button
-                >
-              </form>{/if}
-          </section>{/if}
-        {#if selected?.snapshot && !selected.voided}<section
-            class="detail-card"
-          >
-            <div class="detail-card-head">
-              <h2 class="detail-card-title">Payment overview</h2>
-            </div>
-            <div class="detail-amount">
-              <span class="detail-amount-cur">MYR</span><span
-                class="detail-amount-val num"
-                >{money(selected.outstandingMinor)}</span
-              >
-            </div>
-            <p class="card-empty">Outstanding wages and contributions</p>
-            {#if data.permissions.pay && selected.outstandingMinor > 0}<a
-                class="btn-primary"
-                href={resolve(`/payroll?view=payments&payroll=${selected.id}`)}
-                >Record payment <ArrowRight size={14} /></a
-              >{/if}
-          </section>{/if}
-        <section class="detail-card">
-          <div class="detail-card-head">
-            <h2 class="detail-card-title">
-              {draftMode ? "Before you approve" : "Payroll record"}
-            </h2>
-          </div>
-          <div class="payroll-note compact">
-            <ShieldCheck size={18} />
-            <p>
-              {draftMode
-                ? "Review all four statutory schemes. Amounts are entered manually and are not calculated automatically."
-                : "Issued wage particulars are frozen. The payment view updates as completed transfers are recorded."}
-            </p>
-          </div>
-          {#if data.permissions.settings && draftMode}<a
-              class="payroll-link"
-              href={resolve("/payroll?view=setup")}
-              >Payroll account setup <ArrowRight size={13} /></a
-            >{/if}
-        </section>
-        {#if selected}
-          <section class="detail-card">
-            <h2 class="detail-card-title">Document activity</h2>
-            {#each selected.history as h (h.id)}<p class="mt-1 text-sm">
-                {h.createdAt} · {h.action}{h.reason ? ` · ${h.reason}` : ""}
-              </p>{/each}
-          </section>{/if}
-      {/snippet}
     </DetailPage>
   {/if}
 </div>
@@ -1555,51 +1550,55 @@
     font-weight: 600;
     margin: 22px 0 10px;
   }
-  .contributions {
-    border-top: 1px solid var(--border);
-    margin-top: 22px;
+  .create-payroll :global(.detail-grid) {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 930px;
   }
-  .scheme-card {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 16px;
-    margin: 20px 0 0;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    min-width: 0;
-  }
-  .scheme-card legend {
-    padding: 0 5px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .scheme-card label:first-of-type,
-  .scheme-reason {
-    grid-column: 1/-1;
-  }
-  .mapping-form {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr auto;
-    gap: 14px;
-    align-items: end;
-    padding: 20px 0;
-    border-top: 1px solid var(--border);
-  }
-  .mapping-title {
+  .pay-items-heading {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    grid-column: 1/-1;
+    gap: 12px;
+    padding-bottom: 10px;
   }
-  .mapping-title strong {
-    font-size: 14px;
+  .pay-items-heading h2 {
     font-weight: 600;
   }
-  .mapping-form p {
+  .add-item {
+    width: auto;
+    max-width: 65%;
+  }
+  .pay-item-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(100px, 145px) auto;
+    gap: 10px 14px;
+    align-items: center;
+    border-top: 1px solid var(--border);
+    padding: 12px 0;
+  }
+  .pay-item-row strong {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .pay-item-reason {
+    grid-column: 1/-1;
+  }
+  .draft-totals {
+    border-top: 1px solid var(--border);
     margin: 0;
+    padding-top: 16px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 12px;
+  }
+  .draft-totals dt {
     font-size: 12px;
     color: var(--muted-foreground);
+  }
+  .draft-totals dd {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    margin: 4px 0 0;
   }
   .payroll-disclosure {
     margin-top: 18px;
@@ -1661,9 +1660,6 @@
     overflow-x: auto;
   }
   @media (max-width: 1000px) {
-    .mapping-form {
-      grid-template-columns: 1fr 1fr;
-    }
     .payroll-stats {
       grid-template-columns: 1fr 1fr;
     }
@@ -1687,6 +1683,16 @@
     }
   }
   @media (max-width: 640px) {
+    .pay-item-row {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .pay-item-row > div:first-child {
+      grid-column: 1/-1;
+    }
+    .pay-item-actions {
+      justify-self: end;
+    }
+
     .payroll-inner {
       gap: 16px;
     }
@@ -1708,8 +1714,6 @@
       align-items: flex-start;
       flex-direction: column;
     }
-    .mapping-form,
-    .scheme-card,
     .payroll-facts {
       grid-template-columns: 1fr;
     }

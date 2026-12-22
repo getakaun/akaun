@@ -1,23 +1,22 @@
 import { z } from "zod";
 
-export const PAYROLL_SCHEMES = ["epf", "socso", "eis", "pcb"] as const;
-export const PAYROLL_KINDS = ["salary", ...PAYROLL_SCHEMES] as const;
-export type PayrollKind = (typeof PAYROLL_KINDS)[number];
-export type PayrollScheme = (typeof PAYROLL_SCHEMES)[number];
-export const PAYROLL_LABELS: Record<PayrollKind, string> = {
-  salary: "Salary",
-  epf: "EPF",
-  socso: "SOCSO",
-  eis: "EIS",
-  pcb: "PCB",
+export const PAY_ITEM_TYPES = ["earning", "deduction", "contribution"] as const;
+export type PayItemType = (typeof PAY_ITEM_TYPES)[number];
+export const PAY_ITEM_LABELS: Record<PayItemType, string> = {
+  earning: "Earning",
+  deduction: "Employee deduction",
+  contribution: "Employer contribution",
 };
+
+export const MAX_PAY_ITEMS = 100;
 const date = z.iso.date();
-const assessment = z.object({
-  applicability: z.enum(["review_required", "not_applicable", "applicable"]),
-  employee: z.string().max(30),
-  employer: z.string().max(30),
+const payLine = z.object({
+  itemId: z.string().min(1).max(80),
+  assessment: z.enum(["amount", "not_applicable"]).default("amount"),
+  amount: z.string().max(30),
   reason: z.string().trim().max(500).default(""),
 });
+export type PayrollLine = z.output<typeof payLine>;
 export const payrollDraftSchema = z
   .object({
     workerId: z.number().int().positive(),
@@ -27,19 +26,22 @@ export const payrollDraftSchema = z
     cutoffReviewed: z.boolean().optional(),
     gross: z.string().max(30),
     particulars: z.string().trim().max(2000).default(""),
-    schemes: z.object({
-      epf: assessment,
-      socso: assessment,
-      eis: assessment,
-      pcb: assessment,
-    }),
+    items: z.array(payLine).max(MAX_PAY_ITEMS),
   })
-  .refine((v) => v.periodStart <= v.periodEnd, {
+  .refine((draft) => draft.periodStart <= draft.periodEnd, {
     message: "The period ends before it starts.",
-  });
+  })
+  .refine(
+    (draft) =>
+      new Set(draft.items.map((line) => line.itemId)).size ===
+      draft.items.length,
+    {
+      message: "Add each pay item only once.",
+    },
+  );
 export type PayrollDraft = z.output<typeof payrollDraftSchema>;
 export type PayrollSnapshot = {
-  version: 1;
+  version: 2;
   reference: string;
   draft: PayrollDraft;
   employer: { name: string; address: string; registrationNo: string };
@@ -48,12 +50,17 @@ export type PayrollSnapshot = {
   netMinor: number;
   employerCostMinor: number;
   components: {
-    kind: PayrollScheme;
-    employeeMinor: number;
-    employerMinor: number;
+    itemId: string;
+    name: string;
+    type: PayItemType;
+    amountMinor: number;
+    expenseAccountId: number | null;
+    remittanceKey: string | null;
   }[];
   mappings: {
-    kind: PayrollKind;
+    kind: string;
+    label: string;
+    amountMinor: number;
     expenseAccountId: number | null;
     liabilityAccountId: number;
     payeeContactId: number | null;
@@ -61,17 +68,3 @@ export type PayrollSnapshot = {
     payeeName: string | null;
   }[];
 };
-
-export function emptyPayrollSchemes(): PayrollDraft["schemes"] {
-  return Object.fromEntries(
-    PAYROLL_SCHEMES.map((kind) => [
-      kind,
-      {
-        applicability: "review_required",
-        employee: "0.00",
-        employer: "0.00",
-        reason: "",
-      },
-    ]),
-  ) as PayrollDraft["schemes"];
-}

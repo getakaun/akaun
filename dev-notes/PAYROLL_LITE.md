@@ -11,7 +11,7 @@ ownership, payment retry identity and private action history.
 2. Use existing Individual contacts with the Employee role. Agency recipients are
    existing contacts as well; payroll adds no separate employee directory.
 3. Create any missing accounts through Accounts. Map a wage expense and a separate
-   Salaries Payable account in Payroll. Payroll controls must be accrued, other
+   Salaries Payable account in Settings → Payroll. Payroll controls must be accrued, other
    current, or tax liabilities, separate from normal AP/AR/reimbursement defaults.
    A newly adopted control must have no existing movements. Reconcile legacy
    payroll separately before attempting adoption.
@@ -19,10 +19,14 @@ ownership, payment retry identity and private action history.
    imply these sensitive leaves; PAT and OAuth delegation is disabled. Payroll
    operations require a browser session and `payroll.read` alongside their write
    permission. No grants or accounts are added by the migration.
-5. Prepare a fixed wage draft. Review EPF, SOCSO, EIS and PCB applicability even if
-   no scheme accounts are mapped. Unknown assessments block approval. Enter
-   reviewed deductions and employer contributions manually. A scheme mapping is
-   needed only when its amounts post; unused schemes require no accounts.
+5. Prepare a draft with base wages and any configured pay items. Earnings increase
+   gross wages, employee deductions reduce net wages, and employer contributions
+   increase employer cost. Items marked for review must appear on every draft.
+   Enter reviewed amounts manually and explain items with zero amounts or marked
+   not applicable. Deductions and contributions can share a group for the same
+   recipient and liability account. The optional Malaysia template adds manual
+   EPF, SOCSO, EIS and PCB items. Choose their accounts and remittance groups before
+   posting amounts.
 6. Preview the saved draft, check its employee, dates and exact totals, then approve.
    Approval seals wage particulars and posts cost and liabilities once. It does
    not move bank money. Cross-month periods require an explicit cut-off review.
@@ -31,13 +35,13 @@ ownership, payment retry identity and private action history.
    recorded settlement history.
 8. After transferring funds, record the actual date, bank, reference and allocations.
    Partial payments and one transfer covering multiple obligations for the same
-   payee are supported, including mixed schemes when the actual recipient is the
+   payee are supported, including multiple remittance groups when the actual recipient is the
    same. Then match the existing bank movement in Reconciliation.
 
 The list uses 200-document cursor pages and links to an individual document with
 `/payroll/ID` (legacy `/payroll?document=ID` links redirect there). New drafts
 use `/payroll/new`; saved drafts remain on their own document page for review.
-The list workspace separates Documents, Payments, Account setup and Reconciliation.
+The list workspace separates Documents, Payments and Reconciliation. Payroll setup is under Settings.
 Forms use the shared detail frame, calendars, status badges and styled controls,
 with unsaved-draft navigation protection. The liability reconciliation includes all obligations and
 retained control accounts, irrespective of the displayed page.
@@ -94,7 +98,8 @@ Treat database/storage backups as containing payroll data.
 
 ## Release and verification
 
-Migration `0056_payroll_lite` is additive, with its Drizzle snapshot and journal.
+Migrations `0056_payroll_lite` and `0057_configurable_payroll_items` are additive.
+The configurable item format assumes the earlier payroll workspace has not been used.
 It creates no accounts, maps no legacy entries and expands no existing grants.
 Startup migration and FK validation remain the deployment path. Do not run the
 application against a real book just to test the migration.

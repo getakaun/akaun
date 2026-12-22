@@ -15,11 +15,7 @@ import {
   StatementDirection,
   StatementExtractionState,
 } from "$lib/enums.js";
-import {
-  emptyPayrollSchemes,
-  PAYROLL_SCHEMES,
-  type PayrollDraft,
-} from "$lib/payroll.js";
+import type { PayItemType, PayrollDraft } from "$lib/payroll.js";
 import * as schema from "../db/schema.js";
 import {
   releaseBook,
@@ -60,6 +56,8 @@ import {
   readPayrollSetup,
   savePayrollDraft,
   savePayrollMapping,
+  savePayrollItem,
+  installMalaysiaPayrollTemplate,
   previewPayrollApproval,
   approvePayroll,
   recordPayrollPayment,
@@ -77,14 +75,6 @@ const account = (name: string, type: 1 | 2 | 3 | 4 | 5, subType?: number) =>
   value(createAccount(book.db, 1, { name, type, subType: subType as never }))
     .id;
 function draft(gross = "100.00"): PayrollDraft {
-  const schemes = emptyPayrollSchemes();
-  for (const kind of PAYROLL_SCHEMES)
-    schemes[kind] = {
-      applicability: "not_applicable",
-      employee: "0.00",
-      employer: "0.00",
-      reason: "Eligibility reviewed for this fixture",
-    };
   return {
     workerId: worker,
     periodStart: "2026-11-01",
@@ -92,8 +82,46 @@ function draft(gross = "100.00"): PayrollDraft {
     accountingDate: date,
     gross,
     particulars: "Fixed wage fixture",
-    schemes,
+    items: [],
   };
+}
+function item(
+  name: string,
+  type: PayItemType,
+  remittanceKey: string | null = null,
+  requiredReview = false,
+) {
+  return value(
+    savePayrollItem(ctx(), {
+      name,
+      type,
+      remittanceKey,
+      requiredReview,
+      active: true,
+      expenseAccountId: type === "deduction" ? null : book.expense,
+    }),
+  );
+}
+function addRemittance(
+  input: PayrollDraft,
+  kind: string,
+  employee: string,
+  employer: string,
+) {
+  input.items.push(
+    {
+      itemId: item(kind.toUpperCase(), "deduction", kind).id,
+      assessment: "amount",
+      amount: employee,
+      reason: "",
+    },
+    {
+      itemId: item(kind.toUpperCase(), "contribution", kind).id,
+      assessment: "amount",
+      amount: employer,
+      reason: "",
+    },
+  );
 }
 function approve(input = draft()) {
   const document = value(savePayrollDraft(ctx(), { draft: input }));
@@ -154,6 +182,7 @@ beforeEach(() => {
   value(
     savePayrollMapping(ctx(), {
       kind: "salary",
+      label: "Wages",
       expenseAccountId: book.expense,
       liabilityAccountId: salary,
       payeeContactId: null,
@@ -207,6 +236,7 @@ describe("Payroll Lite", () => {
     expect(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: advanceControl,
         payeeContactId: null,
@@ -302,10 +332,7 @@ describe("Payroll Lite", () => {
   it("rejects missing contribution amounts instead of treating omissions as explicit zeros", () => {
     const input: unknown = {
       ...draft(),
-      schemes: {
-        ...draft().schemes,
-        epf: { applicability: "applicable", reason: "Missing inputs" },
-      },
+      items: [{ itemId: "missing-amount", reason: "Missing inputs" }],
     };
     expect(savePayrollDraft(ctx(), { draft: input })).toMatchObject({
       ok: false,
@@ -406,18 +433,109 @@ describe("Payroll Lite", () => {
       const document = value(savePayrollDraft(ctx(), { draft: draft(gross) }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
+    value(
+      savePayrollMapping(ctx(), {
+        kind: "withholding",
+        label: "Withholding",
+        expenseAccountId: null,
+        liabilityAccountId: account(
+          "Withholding payable",
+          AccountType.Liability,
+          AccountSubType.TaxPayable,
+        ),
+        payeeContactId: worker,
+      }),
+    );
     for (const amount of ["100.00", "100.01"]) {
       const input = draft();
-      input.schemes.epf = {
-        applicability: "applicable",
-        employee: amount,
-        employer: "0.00",
-        reason: "Reviewed deduction fixture",
-      };
+      input.items = [
+        {
+          itemId: item("Custom deduction", "deduction", "withholding").id,
+          assessment: "amount",
+          amount,
+          reason: "",
+        },
+      ];
       const document = value(savePayrollDraft(ctx(), { draft: input }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
     expect(count(schema.ledgerRecords)).toBe(0);
+  });
+  it("adds an earning to gross and net pay and requires a new preview after editing the item", () => {
+    const bonus = item("Performance bonus", "earning");
+    const input = draft();
+    input.items.push({
+      itemId: bonus.id,
+      amount: "25.00",
+      assessment: "amount",
+      reason: "",
+    });
+    const saved = value(savePayrollDraft(ctx(), { draft: input }));
+    const first = value(previewPayrollApproval(ctx(), saved.id));
+    expect(first.snapshot).toMatchObject({
+      grossMinor: 12500,
+      netMinor: 12500,
+      employerCostMinor: 12500,
+    });
+    value(savePayrollItem(ctx(), { ...bonus, name: "Quarterly bonus" }));
+    const request = {
+      documentId: saved.id,
+      expectedVersion: saved.version,
+      fingerprint: first.fingerprint,
+      reviewed: true,
+    };
+    expect(approvePayroll(ctx(), request)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("settings changed"),
+    });
+    const current = value(previewPayrollApproval(ctx(), saved.id));
+    const issued = value(
+      approvePayroll(ctx(), { ...request, fingerprint: current.fingerprint }),
+    );
+    value(
+      savePayrollItem(ctx(), { ...bonus, name: "New name", active: false }),
+    );
+    expect(
+      payrollDocument(book.db, issued.id)?.snapshot?.components,
+    ).toMatchObject([{ name: "Quarterly bonus", amountMinor: 2500 }]);
+    expect(
+      getRecord(book.db, issued.accrualRecordId!)!.movements.map(
+        (m) => m.amountMinor,
+      ),
+    ).toEqual([12500, -12500]);
+  });
+
+  it("installs the Malaysia template only on request and preserves edited template entries on retry", () => {
+    expect(value(readPayrollSetup(ctx())).items).toEqual([]);
+    expect(
+      installMalaysiaPayrollTemplate({
+        ...ctx(),
+        locals: localsFor(["payroll.read"]),
+      }),
+    ).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    expect(value(installMalaysiaPayrollTemplate(ctx())).added).toBe(7);
+    const items = value(readPayrollSetup(ctx())).items;
+    expect(
+      items
+        .filter((item) => item.name === "EPF")
+        .map((item) => item.type)
+        .sort(),
+    ).toEqual(["contribution", "deduction"]);
+    expect(items.filter((item) => item.name === "PCB")).toMatchObject([
+      { type: "deduction", remittanceKey: null, requiredReview: true },
+    ]);
+    const pcb = items.find((item) => item.name === "PCB")!;
+    value(
+      savePayrollItem(ctx(), {
+        ...pcb,
+        name: "Monthly withholding",
+        active: false,
+      }),
+    );
+    expect(value(installMalaysiaPayrollTemplate(ctx())).added).toBe(0);
+    expect(
+      value(readPayrollSetup(ctx())).items.find((item) => item.id === pcb.id),
+    ).toMatchObject({ name: "Monthly withholding", active: false });
   });
   it("approves RM100 once, leaves it unpaid, records payment once and ties to the control account", () => {
     const { document, approval } = approve();
@@ -470,25 +588,23 @@ describe("Payroll Lite", () => {
     ).toBe(-10000);
   });
 
-  it("does not silently exempt unconfigured schemes", () => {
+  it("does not silently omit a required configured pay item", () => {
+    item("Required pension assessment", "deduction", null, true);
     const input = draft();
-    input.schemes = emptyPayrollSchemes();
     const document = value(savePayrollDraft(ctx(), { draft: input }));
     expect(previewPayrollApproval(ctx(), document.id)).toMatchObject({
       ok: false,
-      reason: expect.stringContaining("applicability"),
+      reason: expect.stringContaining("Required pension assessment"),
     });
     expect(count(schema.ledgerRecords)).toBe(0);
   });
   it("requires a reason for non-applicability and applicable zero amounts", () => {
-    for (const applicability of ["not_applicable", "applicable"] as const) {
+    const deduction = item("Assessed deduction", "deduction");
+    for (const assessment of ["not_applicable", "amount"] as const) {
       const input = draft();
-      input.schemes.epf = {
-        applicability,
-        employee: "0.00",
-        employer: "0.00",
-        reason: "",
-      };
+      input.items = [
+        { itemId: deduction.id, assessment, amount: "0.00", reason: "" },
+      ];
       const document = value(savePayrollDraft(ctx(), { draft: input }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
@@ -602,6 +718,7 @@ describe("Payroll Lite", () => {
     value(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: replacement,
         payeeContactId: null,
@@ -720,6 +837,7 @@ describe("Payroll Lite", () => {
     expect(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: control,
         payeeContactId: null,
@@ -941,7 +1059,8 @@ describe("Payroll Lite", () => {
     value(
       savePayrollMapping(ctx(), {
         kind: "epf",
-        expenseAccountId: book.expense,
+        label: "EPF",
+        expenseAccountId: null,
         liabilityAccountId: account(
           "EPF payable",
           AccountType.Liability,
@@ -951,12 +1070,7 @@ describe("Payroll Lite", () => {
       }),
     );
     const input = draft();
-    input.schemes.epf = {
-      applicability: "applicable",
-      employee: "10.00",
-      employer: "10.00",
-      reason: "Reviewed contribution fixture",
-    };
+    addRemittance(input, "epf", "10.00", "10.00");
     const { document } = approve(input);
     value(recordPayrollPayment(ctx(), payment(document, "90.00")));
     const paidWages = payrollDocument(book.db, document.id)!;
@@ -1008,7 +1122,8 @@ describe("Payroll Lite", () => {
       value(
         savePayrollMapping(ctx(), {
           kind,
-          expenseAccountId: book.expense,
+          label: kind.toUpperCase(),
+          expenseAccountId: null,
           liabilityAccountId: account(
             `${kind} payable`,
             AccountType.Liability,
@@ -1018,24 +1133,9 @@ describe("Payroll Lite", () => {
         }),
       );
     const input = draft("500.00");
-    input.schemes.epf = {
-      applicability: "applicable",
-      employee: "50.00",
-      employer: "70.00",
-      reason: "Reviewed manual fixture",
-    };
-    input.schemes.socso = {
-      applicability: "applicable",
-      employee: "9.00",
-      employer: "4.00",
-      reason: "Reviewed manual fixture",
-    };
-    input.schemes.eis = {
-      applicability: "applicable",
-      employee: "1.00",
-      employer: "1.00",
-      reason: "Reviewed manual fixture",
-    };
+    addRemittance(input, "epf", "50.00", "70.00");
+    addRemittance(input, "socso", "9.00", "4.00");
+    addRemittance(input, "eis", "1.00", "1.00");
     const first = approve(input).document,
       second = approve(input).document;
     expect(first.snapshot).toMatchObject({

@@ -12,7 +12,7 @@ import { resultValue } from "../application/__fixtures__/release-book.js";
 import { integrityInputs } from "../queries/ledger.js";
 import { checkIntegrity } from "../ledger/integrity.js";
 
-describe("payroll additive migration", () => {
+describe("payroll additive migrations", () => {
   it("preserves existing journals, movements and grants when upgrading from 0055", () => {
     const raw = new Database(":memory:");
     try {
@@ -64,15 +64,16 @@ describe("payroll additive migration", () => {
       const records = db.select().from(schema.ledgerRecords).all();
       const movements = db.select().from(schema.ledgerMovements).all();
       const grants = db.select().from(schema.userGrants).all();
-      applyMigrationRange(raw, target, target);
+      applyMigrationRange(raw, target, migrations.length - 1);
       expect(db.select().from(schema.ledgerRecords).all()).toEqual(records);
       expect(db.select().from(schema.ledgerMovements).all()).toEqual(movements);
       expect(db.select().from(schema.userGrants).all()).toEqual(grants);
       expect(db.select().from(schema.payrollMappings).all()).toEqual([]);
+      expect(db.select().from(schema.payrollItems).all()).toEqual([]);
       expect(db.select().from(schema.payrollDocuments).all()).toEqual([]);
       expect(raw.query("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(checkIntegrity(integrityInputs(db)).ok).toBe(true);
-      applyMigrationRange(raw, target, target);
+      applyMigrationRange(raw, target, migrations.length - 1);
       expect(db.select().from(schema.ledgerMovements).all()).toEqual(movements);
     } finally {
       raw.close();

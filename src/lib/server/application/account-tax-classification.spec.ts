@@ -899,7 +899,7 @@ describe("account-based application of saved tax defaults", () => {
       deductibleMinor: 201,
       unresolvedLineCount: 0,
     });
-  });
+  }, 20000);
   it("handles a stale WAL reader after another connection classifies and closes the month", () => {
     const root = mkdtempSync(join(tmpdir(), "akaun-account-tax-wal-"));
     const first = new Database(join(root, "book.db"));

@@ -54,6 +54,12 @@ export default defineConfig({
 				navigateFallback: null,
 				runtimeCaching: [
 					{
+						// Cache Storage does not enforce HTTP no-store by itself.
+						// Keep payroll pages, data and documents online and session-gated.
+						urlPattern: ({ url }) => url.pathname === '/payroll' || url.pathname.startsWith('/payroll/') || url.pathname.startsWith('/api/payroll/'),
+						handler: 'NetworkOnly'
+					},
+					{
 						urlPattern: /^\/api\//,
 						handler: 'NetworkFirst',
 						options: { cacheName: 'api-cache', networkTimeoutSeconds: 3 }

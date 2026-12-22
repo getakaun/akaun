@@ -1,3 +1,4 @@
+import { payrollAccountReferenced } from "../payroll-ownership.js";
 import { taxDefaultError } from "$lib/expense-tax.js";
 import {
   assetAccountReferenceIds,
@@ -234,12 +235,38 @@ function patchAccountInTransaction(
   const existing = db.select().from(accounts).where(eq(accounts.id, id)).get();
   if (!existing) return { ok: false, reason: "That account no longer exists." };
 
-  if ((patch.active === false || (patch.type !== undefined && patch.type !== existing.type) ||
+  if (
+    (patch.active === false ||
+      (patch.type !== undefined && patch.type !== existing.type) ||
       (patch.subType !== undefined && patch.subType !== existing.subType)) &&
-      db.select({ id: accountDefaults.accountId }).from(accountDefaults)
-        .where(and(eq(accountDefaults.accountId, id), eq(accountDefaults.purpose, DefaultAccountPurpose.CustomerAdvances))).get())
-    return { ok: false, reason: "The Customer advances control account must stay an active current liability." };
+    db
+      .select({ id: accountDefaults.accountId })
+      .from(accountDefaults)
+      .where(
+        and(
+          eq(accountDefaults.accountId, id),
+          eq(accountDefaults.purpose, DefaultAccountPurpose.CustomerAdvances),
+        ),
+      )
+      .get()
+  )
+    return {
+      ok: false,
+      reason:
+        "The Customer advances control account must stay an active current liability.",
+    };
 
+  if (
+    payrollAccountReferenced(db, id) &&
+    (patch.active === false ||
+      (patch.type !== undefined && patch.type !== existing.type) ||
+      (patch.subType !== undefined && patch.subType !== existing.subType))
+  )
+    return {
+      ok: false,
+      reason:
+        "Payroll uses this account. Keep its type and availability unchanged.",
+    };
   const name = patch.name?.trim();
   if (patch.name !== undefined && !name) {
     return { ok: false, reason: "Give the account a name." };
@@ -426,6 +453,11 @@ export function removeAccount(
   id: number,
   actingUserId: number,
 ): Refusable<null> {
+  if (payrollAccountReferenced(db, id))
+    return {
+      ok: false,
+      reason: "Payroll uses this account. It cannot be deleted.",
+    };
   const existing = db.select().from(accounts).where(eq(accounts.id, id)).get();
   if (!existing) return { ok: false, reason: "That account no longer exists." };
   if (assetAccountReferenceIds(db).has(id))

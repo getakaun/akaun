@@ -108,7 +108,8 @@
 		payment: 'Payment',
 		quotation: 'Quotation',
 		invoice: 'Invoice',
-		receipt: 'Payment receipt'
+		receipt: 'Payment receipt',
+		payroll: 'Payslip'
 	};
 	const SEQ_CHIPS: { token: string; label: string }[] = [
 		{ token: '{PREFIX}', label: 'PREFIX' },

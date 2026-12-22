@@ -1,9 +1,12 @@
+import { PayrollOwnershipError } from "../payroll-ownership.js";
 import { closedPeriodReason } from "../closing/policy.js";
 import { fail, type AppFailure } from "./result.js";
 
 import { ExpenseTaxError } from "../queries/expense-tax.js";
 
 function writeFailure(error: unknown): AppFailure | null {
+  if (error instanceof PayrollOwnershipError)
+    return fail("REFUSED", error.message);
   if (error instanceof ExpenseTaxError) return fail("REFUSED", error.message);
   const reason = closedPeriodReason(error);
   if (reason) return fail("REFUSED", reason);

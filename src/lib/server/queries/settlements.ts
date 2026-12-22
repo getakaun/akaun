@@ -1,3 +1,4 @@
+import { assertPayrollSettlementWritable } from "../payroll-ownership.js";
 import { activeAllocation } from "./allocation-state.js";
 import { notVoided } from "./void-state.js";
 import {
@@ -589,6 +590,10 @@ export function insertSettlements(
   paymentMovementId: number,
   allocations: { owedMovementId: number; amountMinor: Minor }[],
 ): number[] {
+  assertPayrollSettlementWritable(db, [
+    paymentMovementId,
+    ...allocations.map((a) => a.owedMovementId),
+  ]);
   if (allocations.length === 0) return [];
   const rows = db
     .insert(settlements)
@@ -629,6 +634,16 @@ export function reverseSettlement(
   actingUserId: number,
   reason: string,
 ): boolean {
+  const existing = db
+    .select()
+    .from(settlements)
+    .where(eq(settlements.id, id))
+    .get();
+  if (existing)
+    assertPayrollSettlementWritable(db, [
+      existing.paymentMovementId,
+      existing.owedMovementId,
+    ]);
   const row = db
     .update(settlements)
     .set({

@@ -80,6 +80,55 @@ const remove = (what: string): Leaf => ({
 });
 
 export const PERMISSION_CATALOG = {
+  payroll: {
+    label: "Payroll",
+    noun: "payroll",
+    description: "Private wage statements and payroll payments.",
+    children: {
+      read: {
+        label: "View",
+        description: "View payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+      draft: {
+        label: "Prepare",
+        description: "Prepare payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+      approve: {
+        label: "Approve",
+        description: "Approve payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+      pay: {
+        label: "Record payments for",
+        description: "Record payments for payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+      correct: {
+        label: "Correct",
+        description: "Correct payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+      settings: {
+        label: "Configure",
+        description: "Configure payroll.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+    },
+  },
   dashboard: {
     label: "Dashboard",
     noun: "the dashboard",

@@ -133,3 +133,5 @@ scripts/eval/analyze.spec.ts
 scripts/eval/eval-scenarios.spec.ts
 scripts/eval/runner.spec.ts
 scripts/eval/tasks.spec.ts
+src/lib/server/application/payroll.spec.ts
+src/lib/server/db/migration-0056.spec.ts

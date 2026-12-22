@@ -24,6 +24,7 @@ import { positiveId } from "./records.js";
 import { recordVersion } from "./version.js";
 import { withAsyncClosingRefusal } from "./closing-refusal.js";
 import { ClosedPeriodError } from "../closing/policy.js";
+import { payrollRecordReason } from "../payroll-ownership.js";
 
 const log = createLogger("attachments");
 
@@ -69,6 +70,8 @@ async function attachFileOperation(
 ): Promise<AppResult<Record<string, unknown>>> {
   const refused = requirePermissions(ctx, ["records.update"]);
   if (refused) return refused;
+  const payrollReason = payrollRecordReason(ctx.db, input.recordId);
+  if (payrollReason) return fail("REFUSED", payrollReason);
   const record = getRecord(ctx.db, input.recordId);
   if (!record) return missing("That record no longer exists.");
   if (record.periodClosedThrough)

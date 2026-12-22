@@ -21,6 +21,12 @@ vi.mock("$lib/server/permissions.js", () => ({
   canAll: () => true,
 }));
 
+const payrollRecordReason = vi.fn((): string | null => null);
+vi.mock("$lib/server/payroll-ownership.js", () => ({
+  payrollRecordReason: (...args: unknown[]) =>
+    payrollRecordReason(...(args as [])),
+}));
+
 const record = { id: 42, kind: 1, date: "2026-01-01" };
 const attachment = {
   id: 7,
@@ -92,6 +98,7 @@ function pdfFile(): File {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  payrollRecordReason.mockReturnValue(null);
   getRecord.mockReturnValue(record);
   addAttachment.mockReturnValue(attachment);
   listAttachments.mockReturnValue([
@@ -101,6 +108,21 @@ beforeEach(() => {
 });
 
 describe("POST /api/records/[id]/attachments", () => {
+  it("refuses attachments on payroll-owned records before saving or indexing", async () => {
+    const reason = "Use the payroll correction workflow.";
+    payrollRecordReason.mockReturnValue(reason);
+
+    const response = await post(pdfFile());
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: reason, reason });
+    expect(payrollRecordReason).toHaveBeenCalledWith(expect.any(Object), 42);
+    expect(addAttachment).not.toHaveBeenCalled();
+    expect(extractAttachmentsText).not.toHaveBeenCalled();
+    expect(setExtractedText).not.toHaveBeenCalled();
+    expect(emitRecordUpdate).not.toHaveBeenCalled();
+  });
+
   it("re-extracts over every attachment and saves the result", async () => {
     extractAttachmentsText.mockResolvedValue("Receipt from Acme Hardware");
 

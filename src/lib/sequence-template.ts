@@ -12,7 +12,8 @@ export type SequenceDocType =
   | "payment"
   | "quotation"
   | "invoice"
-  | "receipt";
+  | "receipt"
+  | "payroll";
 
 /**
  * Fixed per-type codes resolved by the {PREFIX} token. Not user-editable.
@@ -31,6 +32,7 @@ export const SEQUENCE_PREFIXES: Record<SequenceDocType, string> = {
   quotation: "QT",
   invoice: "IV",
   receipt: "RC",
+  payroll: "PS",
 };
 
 /** One shared template applied to every document type — {PREFIX} supplies the per-type code. */

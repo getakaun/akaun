@@ -63,6 +63,13 @@ export const DEFAULT_NAV_ITEMS: NavItem[] = [
     permission: "contacts.read",
   },
   {
+    id: "payroll",
+    label: "Payroll",
+    href: "/payroll",
+    Icon: Users,
+    permission: "payroll.read",
+  },
+  {
     id: "import",
     label: "Auto Import",
     href: "/import",

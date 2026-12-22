@@ -1,6 +1,7 @@
 import type { RequestHandler } from "./$types.js";
 import { db } from "$lib/server/db/client.js";
 import { can } from "$lib/server/permissions.js";
+import { payrollRecordReason } from "$lib/server/payroll-ownership.js";
 import { forbidden, notFound, refused } from "$lib/server/api-response.js";
 import {
   addAttachment,
@@ -62,6 +63,8 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
   if (!can(locals, permissionForKind(record.kind, "update"))) {
     return forbidden();
   }
+  const payrollReason = payrollRecordReason(db, id);
+  if (payrollReason) return refused(payrollReason);
   if (record.periodClosedThrough)
     return refused(new ClosedPeriodError(record.periodClosedThrough).message);
 

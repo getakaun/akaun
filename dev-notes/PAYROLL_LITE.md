@@ -1,0 +1,116 @@
+# Payroll Lite
+
+Payroll lives at `/payroll`. It reuses `ledger_records`, `ledger_movements` and
+`settlements`; its own tables retain drafts, issued particulars, obligation
+ownership, payment retry identity and private action history.
+
+## Setup and use
+
+1. Set the employer's company particulars in Settings. This release supports MYR
+   books at exchange rate 1.
+2. Use existing Individual contacts with the Employee role. Agency recipients are
+   existing contacts as well; payroll adds no separate employee directory.
+3. Create any missing accounts through Accounts. Map a wage expense and a separate
+   Salaries Payable account in Payroll. Payroll controls must be accrued, other
+   current, or tax liabilities, separate from normal AP/AR/reimbursement defaults.
+   A newly adopted control must have no existing movements. Reconcile legacy
+   payroll separately before attempting adoption.
+4. Grant each required `payroll.*` ability explicitly. Regular root grants do not
+   imply these sensitive leaves; PAT and OAuth delegation is disabled. Payroll
+   operations require a browser session and `payroll.read` alongside their write
+   permission. No grants or accounts are added by the migration.
+5. Prepare a fixed wage draft. Review EPF, SOCSO, EIS and PCB applicability even if
+   no scheme accounts are mapped. Unknown assessments block approval. Enter
+   reviewed deductions and employer contributions manually. A scheme mapping is
+   needed only when its amounts post; unused schemes require no accounts.
+6. Preview the saved draft, check its employee, dates and exact totals, then approve.
+   Approval seals wage particulars and posts cost and liabilities once. It does
+   not move bank money. Cross-month periods require an explicit cut-off review.
+7. Download the private payslip. Later profile/company edits do not change its
+   issued particulars. Its separately labelled current payment view comes from
+   recorded settlement history.
+8. After transferring funds, record the actual date, bank, reference and allocations.
+   Partial payments and one transfer covering multiple obligations for the same
+   payee are supported, including mixed schemes when the actual recipient is the
+   same. Then match the existing bank movement in Reconciliation.
+
+The list uses 200-document cursor pages and links to an individual document with
+`/payroll?document=ID`. The liability reconciliation includes all obligations and
+retained control accounts, irrespective of the displayed page.
+
+## Accounting and corrections
+
+Plain wages of RM100 post debit wages / credit Salaries Payable. An actual payment
+posts debit Salaries Payable / credit bank. Employee deductions increase agency
+payables and reduce net wages. Employer contributions add expense and agency
+payables. Only transfers affect cash. Generic contact AP balances are unchanged.
+
+Payment state is never stored. It is derived from the obligation movement and
+active allocation rows. Approval and payment operations use immediate synchronous
+transactions; events wait for commit. A lost-response retry returns the original
+result. Reusing a payment key with changed inputs refuses. A separate key can still
+describe a duplicate real-world transfer, so likely duplicates require confirmation.
+
+An open, wholly unpaid accrual can be voided through Payroll and replaced with a
+new reference. A payment entry recorded in error can be reversed while open and
+unmatched. This reverses every allocation and the posting atomically, retaining
+history and its retry key. After correcting the error, a genuinely new recording
+needs a new payment operation key.
+
+Actual transfers, refunds, overpayments, closed history, zero-net pay, advances and
+negative/retroactive adjustments require an accountant-reviewed workflow. This
+release does not create those compensating entries automatically. Transfers before
+the selected accrual date refuse; select a reviewed accounting date rather than
+inventing a later payment date. A new open-period payment can settle a closed
+accrual.
+
+Generated entries and their allocations are protected against generic edits,
+deletion, voids, attachments and reallocation. Ordinary writes into reserved payroll
+control accounts refuse. Expense-tax-only classification remains available so
+month-end review and close can proceed without changing wage facts. Mappings can
+change for future documents; existing obligations retain their original accounts.
+Retained control accounts remain protected. Referenced contacts cannot be merged
+or deleted, but removing an employee role does not prevent paying existing debts.
+
+## Privacy boundary
+
+Payroll permissions protect employee wage particulars, assessment reasons, private
+payment references and PDFs. Generic journals use neutral descriptions and opaque
+references without employee contacts. The shared ledger/report/bank surfaces still
+show accounting amounts. A named bank memo may identify a worker. Organizations
+requiring salary amounts themselves to be hidden from bookkeeping users need a
+broader row-visibility design before use.
+
+PDF and page responses are private/no-store. A NetworkOnly service-worker rule
+excludes payroll pages, data and API routes from offline caching. No payslip is
+attached to generic records, indexed for search, OCR, or AI, or exposed through MCP.
+Payroll SSE carries refresh signals only. The private history records actors and
+reasons; generated bookkeeping entries retain their usual safe accounting audit.
+Treat database/storage backups as containing payroll data.
+
+## Release and verification
+
+Migration `0056_payroll_lite` is additive, with its Drizzle snapshot and journal.
+It creates no accounts, maps no legacy entries and expands no existing grants.
+Startup migration and FK validation remain the deployment path. Do not run the
+application against a real book just to test the migration.
+
+Use a consistent restricted-access DB/storage backup before an authorized rollout.
+After payroll has posted, retain its tables, migration manifest, ownership guards
+and read access. To roll back behavior, disable new payroll use with permissions
+and use a compatible build. Do not return to an older build that can edit generated
+entries or restore a snapshot that discards later bookkeeping.
+
+The fixture suite covers posting, independent-connection races, retries, injected
+rollback failures, partial/mixed payments, corrections, bank matching, tax review,
+closed periods, permissions, private output and frozen PDF text. The migration
+fixture upgrades from 0055 and checks that financial rows and grants are unchanged.
+Both suites are in the release manifest. Run with the repository's isolated Bun
+preload; it refuses imports of the configured database client. No browser UI test
+or dev-server start is needed. The user performs visual/behavioral review per
+`CLAUDE.md`.
+
+No statutory calculator or filing integration is included. Confirm jurisdiction,
+eligibility, effective contribution rules, wage-statement particulars, delivery
+timing, deduction limits and retention with the business's payroll adviser before
+live use. The form records assessed inputs; it does not certify compliance.

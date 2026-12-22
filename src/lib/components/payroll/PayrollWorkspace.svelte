@@ -12,7 +12,7 @@
   } from "$lib/payroll.js";
   import { AccountType, AccountSubType } from "$lib/enums.js";
   import { localToday } from "$lib/local-date.js";
-  import { SvelteURL } from "svelte/reactivity";
+  import { SvelteURL, SvelteURLSearchParams } from "svelte/reactivity";
   import { page } from "$app/state";
   import {
     Plus,
@@ -101,6 +101,19 @@
     }
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- Only query parameters of the already-resolved current URL change.
     replaceState(url, page.state);
+  }
+  function workspaceHref(
+    target = "documents",
+    before?: number,
+    focus?: number,
+  ) {
+    const query = new SvelteURLSearchParams();
+    if (target !== "documents") query.set("view", target);
+    if (before) query.set("before", String(before));
+    if (focus) query.set("payroll", String(focus));
+    if (search) query.set("search", search);
+    if (status) query.set("status", status);
+    return resolve(`/payroll?${query.toString()}`);
   }
   const requestedView = $derived(
     page.url.searchParams.get("view") ?? "documents",
@@ -286,7 +299,11 @@
                 class="status-tab"
                 class:active={view === tab.key}
                 aria-current={view === tab.key ? "page" : undefined}
-                href={resolve(`/payroll?view=${tab.key}`)}
+                href={workspaceHref(
+                  tab.key,
+                  data.beforeId,
+                  tab.key === "payments" ? selected?.id : undefined,
+                )}
                 >{tab.label}{#if tab.key === "reconciliation" && reconciliationIssues}<span
                     class="tab-count">{reconciliationIssues}</span
                   >{/if}</a
@@ -529,11 +546,14 @@
               <nav aria-label="Payment document pages">
                 {#if data.beforeId}<a
                     class="btn-outline btn-sm"
-                    href={resolve("/payroll?view=payments")}>Latest documents</a
+                    href={workspaceHref("payments", undefined, selected?.id)}
+                    >Latest documents</a
                   >{/if}{#if data.documents.length === 200}<a
                     class="btn-outline btn-sm"
-                    href={resolve(
-                      `/payroll?view=payments&before=${data.documents.at(-1)!.id}`,
+                    href={workspaceHref(
+                      "payments",
+                      data.documents.at(-1)!.id,
+                      selected?.id,
                     )}>Older documents <ArrowRight size={13} /></a
                   >{/if}
               </nav>
@@ -742,12 +762,11 @@
               <nav aria-label="Payroll pages">
                 {#if data.beforeId}<a
                     class="btn-outline btn-sm"
-                    href={resolve("/payroll")}>Latest documents</a
+                    href={workspaceHref()}>Latest documents</a
                   >{/if}{#if data.documents.length === 200}<a
                     class="btn-outline btn-sm"
-                    href={resolve(
-                      `/payroll?before=${data.documents.at(-1)!.id}`,
-                    )}>Older documents <ArrowRight size={13} /></a
+                    href={workspaceHref("documents", data.documents.at(-1)!.id)}
+                    >Older documents <ArrowRight size={13} /></a
                   >{/if}
               </nav>
             </div>

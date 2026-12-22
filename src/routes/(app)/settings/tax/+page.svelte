@@ -6,11 +6,11 @@
 
 <svelte:head><title>Tax settings - Akaun</title></svelte:head>
 <AssetTaxSchemeSettings
-  jurisdiction={data.jurisdiction}
+  country={data.country}
   schemes={data.schemes}
   canManage={data.canManage}
   canSeeSettings={data.canSeeSettings}
   canSeeBooks={data.canSeeBooks}
   canManageSettings={data.canManageSettings}
-      canManageUsers={data.canManageUsers}
+  canManageUsers={data.canManageUsers}
 />

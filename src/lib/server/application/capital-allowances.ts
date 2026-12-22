@@ -5,10 +5,10 @@ import { taxUtilisationContext } from "../queries/tax-utilisation.js";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
-  taxJurisdictionSchema,
   calculateAssetTaxScheme,
   schemeApplies,
 } from "$lib/asset-tax-scheme.js";
+import { countrySchema } from "$lib/countries.js";
 import {
   assetTaxSchemeVersions,
   schemeSnapshot,
@@ -54,7 +54,7 @@ export const capitalCommandSchema = z.discriminatedUnion("action", [
       action: z.literal("prepare"),
       ...capitalCommandBase,
       liveAssetHash: z.string().length(64),
-      jurisdiction: taxJurisdictionSchema.nullable().optional(),
+      jurisdiction: countrySchema.nullable().optional(),
     })
     .strict(),
   z
@@ -63,7 +63,7 @@ export const capitalCommandSchema = z.discriminatedUnion("action", [
       ...capitalCommandBase,
       liveAssetHash: z.string().length(64),
       rolloverHash: z.string().length(64),
-      jurisdiction: taxJurisdictionSchema.nullable().optional(),
+      jurisdiction: countrySchema.nullable().optional(),
     })
     .strict(),
   z

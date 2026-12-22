@@ -4,7 +4,7 @@
   import ReportNotes from "$lib/components/reports/ReportNotes.svelte";
   import CapitalInlineEditor from "./CapitalInlineEditor.svelte";
   import CapitalRolloverSheet from "./CapitalRolloverSheet.svelte";
-  import { taxJurisdictionLabel } from "$lib/asset-tax-scheme.js";
+  import { countryLabel } from "$lib/countries.js";
   import type { TaxWorksheetDetail as Detail } from "$lib/server/queries/tax-worksheets.js";
   import type { CapitalDraft } from "./worksheet-draft.js";
   import type { TaxAdjustment } from "$lib/tax-worksheet.js";
@@ -44,7 +44,7 @@
   <div class="tax-stack">
     {#if c.schedule}
       <p class="field-hint">
-        {taxJurisdictionLabel(c.schedule.jurisdiction)} · {c.schedule.currency}
+        {countryLabel(c.schedule.jurisdiction)} · {c.schedule.currency}
       </p>
       {#if editable}<p class="hint">
           Assets for this period are shown automatically. Choose a scheme for

@@ -41,6 +41,10 @@ export const load: LayoutServerLoad = async ({ locals }) => {
     // shows from a permission, so a group can be given exactly that.
     canManageUsers: can(locals, "users.manage"),
     canSeeSettings: can(locals, "settings.read"),
+    canConfigurePayroll:
+      !locals.credential &&
+      !locals.oauth &&
+      canAll(locals, ["payroll.read", "payroll.settings"]),
     canReadAudit: can(locals, "audit.read"),
     navItems,
   };

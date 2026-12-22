@@ -11,7 +11,7 @@ ownership, payment retry identity and private action history.
 2. Use existing Individual contacts with the Employee role. Agency recipients are
    existing contacts as well; payroll adds no separate employee directory.
 3. Create any missing accounts through Accounts. Map a wage expense and a separate
-   Salaries Payable account in Payroll. Payroll controls must be accrued, other
+   Salaries Payable account in Settings → Payroll. Payroll controls must be accrued, other
    current, or tax liabilities, separate from normal AP/AR/reimbursement defaults.
    A newly adopted control must have no existing movements. Reconcile legacy
    payroll separately before attempting adoption.
@@ -19,10 +19,14 @@ ownership, payment retry identity and private action history.
    imply these sensitive leaves; PAT and OAuth delegation is disabled. Payroll
    operations require a browser session and `payroll.read` alongside their write
    permission. No grants or accounts are added by the migration.
-5. Prepare a fixed wage draft. Review EPF, SOCSO, EIS and PCB applicability even if
-   no scheme accounts are mapped. Unknown assessments block approval. Enter
-   reviewed deductions and employer contributions manually. A scheme mapping is
-   needed only when its amounts post; unused schemes require no accounts.
+5. Prepare a draft with base wages and any configured pay items. Earnings increase
+   gross wages, employee deductions reduce net wages, and employer contributions
+   increase employer cost. Items marked for review must appear on every draft.
+   Enter reviewed amounts manually and explain items with zero amounts or marked
+   not applicable. Deductions and contributions can share a group for the same
+   recipient and liability account. The optional Malaysia template adds manual
+   EPF, SOCSO, EIS and PCB items. Choose their accounts and remittance groups before
+   posting amounts.
 6. Preview the saved draft, check its employee, dates and exact totals, then approve.
    Approval seals wage particulars and posts cost and liabilities once. It does
    not move bank money. Cross-month periods require an explicit cut-off review.
@@ -31,12 +35,46 @@ ownership, payment retry identity and private action history.
    recorded settlement history.
 8. After transferring funds, record the actual date, bank, reference and allocations.
    Partial payments and one transfer covering multiple obligations for the same
-   payee are supported, including mixed schemes when the actual recipient is the
+   payee are supported, including multiple remittance groups when the actual recipient is the
    same. Then match the existing bank movement in Reconciliation.
 
 The list uses 200-document cursor pages and links to an individual document with
-`/payroll?document=ID`. The liability reconciliation includes all obligations and
+`/payroll/ID` (legacy `/payroll?document=ID` links redirect there). New drafts
+use `/payroll/new`; saved drafts remain on their own document page for review.
+The list workspace separates Documents, Payments and Reconciliation. Payroll setup is under Settings.
+Forms use the shared detail frame, calendars, status badges and styled controls,
+with unsaved-draft navigation protection. The liability reconciliation includes all obligations and
 retained control accounts, irrespective of the displayed page.
+
+## Malaysia automatic payroll
+
+Install the Malaysia template in Settings → Payroll and configure its seven pay
+items. A base-wage draft can use the automatic 2026 rules after the preparer
+confirms the employee's eligibility. The server calculates all seven lines in
+the approval review and freezes the rule version and the PCB carry-forward
+totals when issued. The date of the pay period selects the rules.
+
+This profile covers regular base wages for a Malaysian employee aged 18–59 in
+EPF Part A, SOCSO first category, and EIS, with resident PCB Category 1, no
+dependants, and no additional remuneration, prior-employer income, SKBBK, zakat,
+optional claims, disability or other special tax treatment. Wages are paid in
+the pay month. January opens at zero. Subsequent months carry forward the
+previous consecutive automatic payroll once that month's wages are fully paid.
+For the first automatic month after January, enter the same employer's verified
+prior gross, employee EPF and PCB totals, including zero when appropriate.
+Use reviewed manual amounts when the employee or pay month falls outside this
+profile.
+
+The source-controlled integer-sen tables are based on the published schedules:
+
+- [KWSP Third Schedule, Part A, October 2025](https://www.kwsp.gov.my/documents/d/guest/third_schedule_from_-1-october-2025).
+- [PERKESO contribution rates](https://www.perkeso.gov.my/en/rate-of-contribution.html) and [Act A1788, Third Schedule, first phase](https://www.perkeso.gov.my/images/akta/ACT%204/Act_A1788_-_EMPLOYEES_SOCIAL_SECURITY_AMENDMENT_ACT_2026.pdf).
+- [EIS Act A1725, Second Schedule](https://perkeso.gov.my/images/akta/ACT%20800/ACT%20A1725%20%28BI%29_EMPLOYMENT%20INSURANCE%20SYSTEM%20%28AMENDMENT%29%20ACT%202024.pdf).
+- [HASiL 2026 computerized PCB specification, normal remuneration and Table 1](https://www.hasil.gov.my/wp-content/uploads/spesifikasi-kaedah-pengiraan-berkomputer-pcb-2026.pdf).
+
+The numeric data was cross-checked against the [Payroll Insight statutory
+transcriptions and source notes](https://github.com/Hollowpath/payroll-insight/blob/main/docs/statutory-data.md).
+Future rule versions need their own verified effective dates and worked examples.
 
 ## Accounting and corrections
 
@@ -90,7 +128,8 @@ Treat database/storage backups as containing payroll data.
 
 ## Release and verification
 
-Migration `0056_payroll_lite` is additive, with its Drizzle snapshot and journal.
+Migrations `0056_payroll_lite` and `0057_configurable_payroll_items` are additive.
+The configurable item format assumes the earlier payroll workspace has not been used.
 It creates no accounts, maps no legacy entries and expands no existing grants.
 Startup migration and FK validation remain the deployment path. Do not run the
 application against a real book just to test the migration.

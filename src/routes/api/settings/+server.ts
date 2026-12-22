@@ -1,6 +1,14 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '$lib/server/db/client.js';
-import { getSetting, setSetting, SETTING_KEYS, hasAnyDocuments } from '$lib/server/settings.js';
+import {
+	getSetting,
+	setSetting,
+	SETTING_KEYS,
+	hasAnyDocuments,
+	getCompanyCountry,
+	isCountryLocked
+} from '$lib/server/settings.js';
+import { countrySchema, isKnownCountry } from '$lib/countries.js';
 import { can } from '$lib/server/permissions.js';
 import { auditSettings, readSettings } from '$lib/server/settings-audit.js';
 
@@ -16,6 +24,7 @@ import { auditSettings, readSettings } from '$lib/server/settings-audit.js';
 
 /** Read with settings.read. A secret is answered `{ set: boolean }`, never its value. */
 const READABLE_KEYS = [
+	SETTING_KEYS.companyCountry,
 	SETTING_KEYS.currencyCode,
 	SETTING_KEYS.autoImportModel,
 	SETTING_KEYS.autoImportEnabled,
@@ -84,6 +93,31 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
 			{ error: 'Currency and sequence number format are locked once any document exists' },
 			{ status: 400 }
 		);
+	}
+
+	// The business country: the same rules as Settings → General. A known
+	// two-letter code; never cleared once set; never changed once locked.
+	const country = entries.find(([key]) => key === SETTING_KEYS.companyCountry);
+	if (country) {
+		const parsed = countrySchema.safeParse(
+			typeof country[1] === 'string' ? country[1].toUpperCase() : country[1]
+		);
+		if (!parsed.success || !isKnownCountry(parsed.data)) {
+			return Response.json(
+				{ error: 'company.country must be a two-letter ISO 3166-1 country code' },
+				{ status: 400 }
+			);
+		}
+		country[1] = parsed.data;
+		if (parsed.data !== getCompanyCountry(db) && isCountryLocked(db)) {
+			return Response.json(
+				{
+					error:
+						'Country is locked once a payslip with statutory rules is approved or a tax worksheet is finalised'
+				},
+				{ status: 400 }
+			);
+		}
 	}
 
 	const before = readSettings(

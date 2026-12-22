@@ -16,10 +16,15 @@ import {
   StatementExtractionState,
 } from "$lib/enums.js";
 import {
-  emptyPayrollSchemes,
-  PAYROLL_SCHEMES,
+  payrollDraftSchema,
+  type PayItemType,
   type PayrollDraft,
 } from "$lib/payroll.js";
+import {
+  hasStatutoryItems,
+  statutoryModuleFor,
+  statutoryModuleOfItem,
+} from "$lib/payroll/statutory.js";
 import * as schema from "../db/schema.js";
 import {
   releaseBook,
@@ -60,6 +65,8 @@ import {
   readPayrollSetup,
   savePayrollDraft,
   savePayrollMapping,
+  savePayrollItem,
+  savePayrollSetup,
   previewPayrollApproval,
   approvePayroll,
   recordPayrollPayment,
@@ -67,6 +74,8 @@ import {
   reversePayrollPayment,
   payrollEvents,
 } from "./payroll.js";
+
+const MY = statutoryModuleFor("MY")!;
 
 let book: ReturnType<typeof releaseBook>;
 let worker: number;
@@ -77,14 +86,6 @@ const account = (name: string, type: 1 | 2 | 3 | 4 | 5, subType?: number) =>
   value(createAccount(book.db, 1, { name, type, subType: subType as never }))
     .id;
 function draft(gross = "100.00"): PayrollDraft {
-  const schemes = emptyPayrollSchemes();
-  for (const kind of PAYROLL_SCHEMES)
-    schemes[kind] = {
-      applicability: "not_applicable",
-      employee: "0.00",
-      employer: "0.00",
-      reason: "Eligibility reviewed for this fixture",
-    };
   return {
     workerId: worker,
     periodStart: "2026-11-01",
@@ -92,8 +93,46 @@ function draft(gross = "100.00"): PayrollDraft {
     accountingDate: date,
     gross,
     particulars: "Fixed wage fixture",
-    schemes,
+    items: [],
   };
+}
+function item(
+  name: string,
+  type: PayItemType,
+  remittanceKey: string | null = null,
+  requiredReview = false,
+) {
+  return value(
+    savePayrollItem(ctx(), {
+      name,
+      type,
+      remittanceKey,
+      requiredReview,
+      active: true,
+      expenseAccountId: type === "deduction" ? null : book.expense,
+    }),
+  );
+}
+function addRemittance(
+  input: PayrollDraft,
+  kind: string,
+  employee: string,
+  employer: string,
+) {
+  input.items.push(
+    {
+      itemId: item(kind.toUpperCase(), "deduction", kind).id,
+      assessment: "amount",
+      amount: employee,
+      reason: "",
+    },
+    {
+      itemId: item(kind.toUpperCase(), "contribution", kind).id,
+      assessment: "amount",
+      amount: employer,
+      reason: "",
+    },
+  );
 }
 function approve(input = draft()) {
   const document = value(savePayrollDraft(ctx(), { draft: input }));
@@ -105,6 +144,34 @@ function approve(input = draft()) {
     reviewed: true as const,
   };
   return { document: value(approvePayroll(ctx(), approval)), approval };
+}
+/** The settings page's statutory switch: the business country, then its
+ *  fixed-id pay items in one settings save. */
+function statutoryItemsSave(items = MY.payItems) {
+  const current = value(readPayrollSetup(ctx()));
+  const salaryRow = current.mappings.find((m) => m.kind === "salary")!;
+  return savePayrollSetup(ctx(), {
+    revision: current.revision,
+    salary: {
+      expenseAccountId: salaryRow.expenseAccountId,
+      liabilityAccountId: salaryRow.liabilityAccountId,
+    },
+    groups: [],
+    items: items.map((item) => ({
+      id: item.id,
+      tempKey: item.id,
+      name: item.name,
+      type: item.type,
+      expenseAccountId: null,
+      remittanceKey: null,
+      requiredReview: true,
+      active: true,
+    })),
+  });
+}
+function enableMalaysia() {
+  setSetting(book.db, SETTING_KEYS.companyCountry, "MY");
+  value(statutoryItemsSave());
 }
 function payment(
   document: ReturnType<typeof approve>["document"],
@@ -154,6 +221,7 @@ beforeEach(() => {
   value(
     savePayrollMapping(ctx(), {
       kind: "salary",
+      label: "Wages",
       expenseAccountId: book.expense,
       liabilityAccountId: salary,
       payeeContactId: null,
@@ -165,6 +233,195 @@ afterEach(() => {
 });
 
 describe("Payroll Lite", () => {
+  it("uses Malaysia schedule cutoffs, contribution caps and the monthly PCB threshold", () => {
+    const zero = { gross: 0, epf: 0, pcb: 0 };
+    expect(MY.calculate("2026-01", 500000, zero)).toMatchObject({
+      "my-epf-employee": 55000,
+      "my-epf-employer": 65000,
+    });
+    expect(MY.calculate("2026-01", 500001, zero)).toMatchObject({
+      "my-epf-employee": 56100,
+      "my-epf-employer": 61200,
+    });
+    expect(MY.calculate("2026-06", 2000001, zero)).toMatchObject({
+      "my-epf-employee": 220100,
+      "my-epf-employer": 240100,
+      "my-socso-employee": 2975,
+      "my-socso-employer": 10415,
+      "my-eis-employee": 1190,
+      "my-eis-employer": 1190,
+    });
+    expect(MY.calculate("2026-01", 260000, zero)["my-pcb"]).toBe(0);
+    expect(MY.calculate("2026-01", 550000, zero)["my-pcb"]).toBe(15250);
+    const december = { gross: 6050000, epf: 665500, pcb: 182001 };
+    expect(MY.calculate("2026-12", 550000, december)["my-pcb"]).toBe(0);
+    expect(
+      MY.calculate("2026-12", 550000, { ...december, pcb: 181999 })["my-pcb"],
+    ).toBe(1005);
+    expect(() => MY.calculate("2027-01", 550000, zero)).toThrow("2026");
+  });
+
+  it("picks statutory rules by business country and by item id", () => {
+    expect(MY.country).toBe("MY");
+    expect(statutoryModuleFor("SG")).toBeNull();
+    expect(statutoryModuleFor(null)).toBeNull();
+    expect(statutoryModuleOfItem("my-pcb")).toBe(MY);
+    expect(statutoryModuleOfItem("bonus")).toBeNull();
+    const all = MY.payItems.map(({ id }) => ({ id, active: true }));
+    expect(hasStatutoryItems(MY, all)).toBe(true);
+    expect(
+      hasStatutoryItems(
+        MY,
+        all.map((item) => ({ ...item, active: item.id !== "my-pcb" })),
+      ),
+    ).toBe(false);
+    expect(MY.coversMonth("2026-03")).toBe(true);
+    expect(MY.coversMonth("2027-01")).toBe(false);
+  });
+
+  it("reads a draft saved before the statutory rename", () => {
+    const legacy = payrollDraftSchema.parse({
+      ...draft(),
+      malaysia: {
+        confirmed: true,
+        opening: { gross: "100.00", epf: "11.00", pcb: "0" },
+      },
+    });
+    expect(legacy).not.toHaveProperty("malaysia");
+    expect(legacy.statutory).toEqual({
+      confirmed: true,
+      opening: { gross: "100.00", epf: "11.00", pcb: "0" },
+    });
+    expect(
+      payrollDraftSchema.parse({
+        ...draft(),
+        malaysia: { confirmed: false },
+        statutory: { confirmed: true },
+      }).statutory,
+    ).toEqual({ confirmed: true });
+  });
+
+  it("refuses automatic statutory payroll when the business country has no rules", () => {
+    enableMalaysia();
+    const january: PayrollDraft = {
+      ...draft("5500.00"),
+      periodStart: "2026-01-01",
+      periodEnd: "2026-01-31",
+      accountingDate: "2026-01-31",
+      statutory: { confirmed: true },
+    };
+    setSetting(book.db, SETTING_KEYS.companyCountry, "SG");
+    const saved = value(savePayrollDraft(ctx(), { draft: january }));
+    expect(previewPayrollApproval(ctx(), saved.id)).toMatchObject({
+      ok: false,
+      code: "REFUSED",
+      reason: expect.stringContaining("business country"),
+    });
+    setSetting(book.db, SETTING_KEYS.companyCountry, "");
+    expect(previewPayrollApproval(ctx(), saved.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("business country"),
+    });
+  });
+
+  it("approves computed statutory items and carries PCB forward from wages paid in the prior month", () => {
+    enableMalaysia();
+    const agency = book.db
+      .insert(schema.contacts)
+      .values({ legalName: "Statutory recipient", entityType: 2 })
+      .returning()
+      .get().id;
+    for (const group of ["epf", "socso", "eis", "pcb"]) {
+      value(
+        savePayrollMapping(ctx(), {
+          kind: group,
+          label: group.toUpperCase(),
+          expenseAccountId: null,
+          liabilityAccountId: account(
+            group + " payable",
+            AccountType.Liability,
+            AccountSubType.TaxPayable,
+          ),
+          payeeContactId: agency,
+        }),
+      );
+    }
+    const configured = value(readPayrollSetup(ctx())).items;
+    for (const item of MY.payItems) {
+      const existing = configured.find((row) => row.id === item.id)!;
+      value(
+        savePayrollItem(ctx(), {
+          ...existing,
+          remittanceKey: item.id.split("-")[1],
+          expenseAccountId: item.type === "contribution" ? book.expense : null,
+        }),
+      );
+    }
+    const january: PayrollDraft = {
+      ...draft("5500.00"),
+      periodStart: "2026-01-01",
+      periodEnd: "2026-01-31",
+      accountingDate: "2026-01-31",
+      statutory: { confirmed: true },
+    };
+    const unconfirmed = value(
+      savePayrollDraft(ctx(), {
+        draft: { ...january, statutory: { confirmed: false } },
+      }),
+    );
+    expect(previewPayrollApproval(ctx(), unconfirmed.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("Confirm"),
+    });
+    const { document } = approve(january);
+    expect(document.snapshot?.statutory).toMatchObject({
+      rules: "MY-2026-standard-monthly",
+      month: "2026-01",
+      fromMonth: "2026-01",
+      yearToDate: { gross: 550000, epf: 60500, pcb: 15250 },
+    });
+    expect(
+      document.obligations.find((obligation) => obligation.kind === "epf")
+        ?.amountMinor,
+    ).toBe(126500);
+    expect(document.snapshot?.netMinor).toBe(470435);
+    expect(document.snapshot?.employerCostMinor).toBe(626625);
+    expect(checkIntegrity(integrityInputs(book.db)).ok).toBe(true);
+    const february = value(
+      savePayrollDraft(ctx(), {
+        draft: {
+          ...january,
+          periodStart: "2026-02-01",
+          periodEnd: "2026-02-28",
+          accountingDate: "2026-02-28",
+        },
+      }),
+    );
+    expect(previewPayrollApproval(ctx(), february.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("fully paid"),
+    });
+    value(
+      recordPayrollPayment(ctx(), {
+        ...payment(document, "4704.35"),
+        date: "2026-01-31",
+      }),
+    );
+    expect(
+      value(previewPayrollApproval(ctx(), february.id)).snapshot.statutory
+        ?.yearToDate,
+    ).toEqual({
+      gross: 1100000,
+      epf: 121000,
+      pcb: 30500,
+    });
+    const duplicate = value(savePayrollDraft(ctx(), { draft: january }));
+    expect(previewPayrollApproval(ctx(), duplicate.id)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("once per employee"),
+    });
+  });
+
   it("keeps payslip and payment-receipt counters independent", () => {
     setSetting(book.db, SETTING_KEYS.sequenceTemplate, "{YYYY}-{SEQ:3}");
     expect(nextNumber(book.db, "receipt", date)).toBe("2026-001");
@@ -207,6 +464,7 @@ describe("Payroll Lite", () => {
     expect(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: advanceControl,
         payeeContactId: null,
@@ -302,10 +560,7 @@ describe("Payroll Lite", () => {
   it("rejects missing contribution amounts instead of treating omissions as explicit zeros", () => {
     const input: unknown = {
       ...draft(),
-      schemes: {
-        ...draft().schemes,
-        epf: { applicability: "applicable", reason: "Missing inputs" },
-      },
+      items: [{ itemId: "missing-amount", reason: "Missing inputs" }],
     };
     expect(savePayrollDraft(ctx(), { draft: input })).toMatchObject({
       ok: false,
@@ -406,18 +661,129 @@ describe("Payroll Lite", () => {
       const document = value(savePayrollDraft(ctx(), { draft: draft(gross) }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
+    value(
+      savePayrollMapping(ctx(), {
+        kind: "withholding",
+        label: "Withholding",
+        expenseAccountId: null,
+        liabilityAccountId: account(
+          "Withholding payable",
+          AccountType.Liability,
+          AccountSubType.TaxPayable,
+        ),
+        payeeContactId: worker,
+      }),
+    );
     for (const amount of ["100.00", "100.01"]) {
       const input = draft();
-      input.schemes.epf = {
-        applicability: "applicable",
-        employee: amount,
-        employer: "0.00",
-        reason: "Reviewed deduction fixture",
-      };
+      input.items = [
+        {
+          itemId: item("Custom deduction", "deduction", "withholding").id,
+          assessment: "amount",
+          amount,
+          reason: "",
+        },
+      ];
       const document = value(savePayrollDraft(ctx(), { draft: input }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
     expect(count(schema.ledgerRecords)).toBe(0);
+  });
+  it("adds an earning to gross and net pay and requires a new preview after editing the item", () => {
+    const bonus = item("Performance bonus", "earning");
+    const input = draft();
+    input.items.push({
+      itemId: bonus.id,
+      amount: "25.00",
+      assessment: "amount",
+      reason: "",
+    });
+    const saved = value(savePayrollDraft(ctx(), { draft: input }));
+    const first = value(previewPayrollApproval(ctx(), saved.id));
+    expect(first.snapshot).toMatchObject({
+      grossMinor: 12500,
+      netMinor: 12500,
+      employerCostMinor: 12500,
+    });
+    value(savePayrollItem(ctx(), { ...bonus, name: "Quarterly bonus" }));
+    const request = {
+      documentId: saved.id,
+      expectedVersion: saved.version,
+      fingerprint: first.fingerprint,
+      reviewed: true,
+    };
+    expect(approvePayroll(ctx(), request)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("settings changed"),
+    });
+    const current = value(previewPayrollApproval(ctx(), saved.id));
+    const issued = value(
+      approvePayroll(ctx(), { ...request, fingerprint: current.fingerprint }),
+    );
+    value(
+      savePayrollItem(ctx(), { ...bonus, name: "New name", active: false }),
+    );
+    expect(
+      payrollDocument(book.db, issued.id)?.snapshot?.components,
+    ).toMatchObject([{ name: "Quarterly bonus", amountMinor: 2500 }]);
+    expect(
+      getRecord(book.db, issued.accrualRecordId!)!.movements.map(
+        (m) => m.amountMinor,
+      ),
+    ).toEqual([12500, -12500]);
+  });
+
+  it("adds statutory items only for the business country and keeps them editable after it changes", () => {
+    // The release book seeds Malaysia; start from a book with no country.
+    setSetting(book.db, SETTING_KEYS.companyCountry, "");
+    expect(value(readPayrollSetup(ctx())).items).toEqual([]);
+    expect(value(readPayrollSetup(ctx())).statutory).toBeNull();
+    expect(statutoryItemsSave()).toMatchObject({
+      ok: false,
+      code: "REFUSED",
+      reason: expect.stringContaining(
+        "Set the business country to Malaysia in Settings → General",
+      ),
+    });
+    setSetting(book.db, SETTING_KEYS.companyCountry, "SG");
+    expect(statutoryItemsSave()).toMatchObject({
+      ok: false,
+      code: "REFUSED",
+    });
+    expect(value(readPayrollSetup(ctx())).items).toEqual([]);
+    setSetting(book.db, SETTING_KEYS.companyCountry, "MY");
+    expect(value(readPayrollSetup(ctx()))).toMatchObject({
+      country: "MY",
+      statutory: { country: "MY", label: "EPF, SOCSO, EIS and PCB" },
+    });
+    expect(
+      savePayrollSetup({ ...ctx(), locals: localsFor(["payroll.read"]) }, {}),
+    ).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    value(statutoryItemsSave());
+    const items = value(readPayrollSetup(ctx())).items;
+    expect(items).toHaveLength(7);
+    expect(
+      items
+        .filter((item) => item.name === "EPF")
+        .map((item) => item.type)
+        .sort(),
+    ).toEqual(["contribution", "deduction"]);
+    expect(items.filter((item) => item.name === "PCB")).toMatchObject([
+      { type: "deduction", remittanceKey: null, requiredReview: true },
+    ]);
+    // An item already in the book stays editable under another country.
+    setSetting(book.db, SETTING_KEYS.companyCountry, "SG");
+    const pcb = items.find((item) => item.name === "PCB")!;
+    value(
+      savePayrollItem(ctx(), {
+        ...pcb,
+        name: "Monthly withholding",
+        active: false,
+      }),
+    );
+    expect(
+      value(readPayrollSetup(ctx())).items.find((item) => item.id === pcb.id),
+    ).toMatchObject({ name: "Monthly withholding", active: false });
   });
   it("approves RM100 once, leaves it unpaid, records payment once and ties to the control account", () => {
     const { document, approval } = approve();
@@ -470,25 +836,23 @@ describe("Payroll Lite", () => {
     ).toBe(-10000);
   });
 
-  it("does not silently exempt unconfigured schemes", () => {
+  it("does not silently omit a required configured pay item", () => {
+    item("Required pension assessment", "deduction", null, true);
     const input = draft();
-    input.schemes = emptyPayrollSchemes();
     const document = value(savePayrollDraft(ctx(), { draft: input }));
     expect(previewPayrollApproval(ctx(), document.id)).toMatchObject({
       ok: false,
-      reason: expect.stringContaining("applicability"),
+      reason: expect.stringContaining("Required pension assessment"),
     });
     expect(count(schema.ledgerRecords)).toBe(0);
   });
   it("requires a reason for non-applicability and applicable zero amounts", () => {
-    for (const applicability of ["not_applicable", "applicable"] as const) {
+    const deduction = item("Assessed deduction", "deduction");
+    for (const assessment of ["not_applicable", "amount"] as const) {
       const input = draft();
-      input.schemes.epf = {
-        applicability,
-        employee: "0.00",
-        employer: "0.00",
-        reason: "",
-      };
+      input.items = [
+        { itemId: deduction.id, assessment, amount: "0.00", reason: "" },
+      ];
       const document = value(savePayrollDraft(ctx(), { draft: input }));
       expect(previewPayrollApproval(ctx(), document.id).ok).toBe(false);
     }
@@ -602,6 +966,7 @@ describe("Payroll Lite", () => {
     value(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: replacement,
         payeeContactId: null,
@@ -720,6 +1085,7 @@ describe("Payroll Lite", () => {
     expect(
       savePayrollMapping(ctx(), {
         kind: "salary",
+        label: "Wages",
         expenseAccountId: book.expense,
         liabilityAccountId: control,
         payeeContactId: null,
@@ -941,7 +1307,8 @@ describe("Payroll Lite", () => {
     value(
       savePayrollMapping(ctx(), {
         kind: "epf",
-        expenseAccountId: book.expense,
+        label: "EPF",
+        expenseAccountId: null,
         liabilityAccountId: account(
           "EPF payable",
           AccountType.Liability,
@@ -951,12 +1318,7 @@ describe("Payroll Lite", () => {
       }),
     );
     const input = draft();
-    input.schemes.epf = {
-      applicability: "applicable",
-      employee: "10.00",
-      employer: "10.00",
-      reason: "Reviewed contribution fixture",
-    };
+    addRemittance(input, "epf", "10.00", "10.00");
     const { document } = approve(input);
     value(recordPayrollPayment(ctx(), payment(document, "90.00")));
     const paidWages = payrollDocument(book.db, document.id)!;
@@ -1008,7 +1370,8 @@ describe("Payroll Lite", () => {
       value(
         savePayrollMapping(ctx(), {
           kind,
-          expenseAccountId: book.expense,
+          label: kind.toUpperCase(),
+          expenseAccountId: null,
           liabilityAccountId: account(
             `${kind} payable`,
             AccountType.Liability,
@@ -1018,24 +1381,9 @@ describe("Payroll Lite", () => {
         }),
       );
     const input = draft("500.00");
-    input.schemes.epf = {
-      applicability: "applicable",
-      employee: "50.00",
-      employer: "70.00",
-      reason: "Reviewed manual fixture",
-    };
-    input.schemes.socso = {
-      applicability: "applicable",
-      employee: "9.00",
-      employer: "4.00",
-      reason: "Reviewed manual fixture",
-    };
-    input.schemes.eis = {
-      applicability: "applicable",
-      employee: "1.00",
-      employer: "1.00",
-      reason: "Reviewed manual fixture",
-    };
+    addRemittance(input, "epf", "50.00", "70.00");
+    addRemittance(input, "socso", "9.00", "4.00");
+    addRemittance(input, "eis", "1.00", "1.00");
     const first = approve(input).document,
       second = approve(input).document;
     expect(first.snapshot).toMatchObject({
@@ -1069,5 +1417,153 @@ describe("Payroll Lite", () => {
     expect(
       payrollReconciliation(book.db).every((r) => r.differenceMinor === 0),
     ).toBe(true);
+  });
+});
+
+describe("savePayrollSetup (settings page single save)", () => {
+  const setup = () => value(readPayrollSetup(ctx()));
+  const historyRows = () =>
+    book.db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.payrollHistory)
+      .get()!.n;
+  function base(overrides: Record<string, unknown> = {}) {
+    const current = setup();
+    const salaryRow = current.mappings.find((m) => m.kind === "salary")!;
+    return {
+      revision: current.revision,
+      salary: {
+        expenseAccountId: salaryRow.expenseAccountId,
+        liabilityAccountId: salaryRow.liabilityAccountId,
+      },
+      groups: current.mappings
+        .filter((m) => m.kind !== "salary")
+        .map(({ kind, label, liabilityAccountId, payeeContactId }) => ({
+          kind,
+          label,
+          liabilityAccountId,
+          payeeContactId,
+        })),
+      items: current.items.map(({ id, ...rest }) => ({ id, ...rest })),
+      ...overrides,
+    };
+  }
+  const liability = (name: string) =>
+    account(name, AccountType.Liability, AccountSubType.AccruedLiabilities);
+
+  it("creates a group and an item that points at it in one save", () => {
+    const epf = liability("EPF payable");
+    const result = value(
+      savePayrollSetup(
+        ctx(),
+        base({
+          groups: [
+            {
+              tempKey: "new-1",
+              label: "KWSP",
+              liabilityAccountId: epf,
+              payeeContactId: worker,
+            },
+          ],
+          items: [
+            {
+              tempKey: "new-2",
+              name: "EPF",
+              type: "deduction",
+              expenseAccountId: null,
+              remittanceKey: "new-1",
+              requiredReview: false,
+              active: true,
+            },
+          ],
+        }),
+      ),
+    );
+    const after = setup();
+    const group = after.mappings.find((m) => m.label === "KWSP")!;
+    expect(group.kind).not.toBe("new-1");
+    expect(after.items).toHaveLength(1);
+    expect(after.items[0]).toMatchObject({
+      name: "EPF",
+      remittanceKey: group.kind,
+    });
+    expect(result.revision).toBe(after.revision);
+  });
+
+  it("rolls back every change when a later row is refused", () => {
+    const newWages = liability("New wages payable");
+    const used = liability("Used liability");
+    value(setOpeningBalance(book.db, used, 1, { amountMinor: 10000, date }));
+    const before = setup();
+    expect(
+      savePayrollSetup(
+        ctx(),
+        base({
+          salary: {
+            expenseAccountId: book.expense,
+            liabilityAccountId: newWages,
+          },
+          groups: [
+            {
+              tempKey: "new-1",
+              label: "SOCSO",
+              liabilityAccountId: used,
+              payeeContactId: worker,
+            },
+          ],
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "REFUSED" });
+    const after = setup();
+    expect(after.mappings).toEqual(before.mappings);
+    expect(after.revision).toBe(before.revision);
+  });
+
+  it("refuses a save made against settings that changed since loading", () => {
+    const stale = base();
+    item("Bonus", "earning");
+    expect(savePayrollSetup(ctx(), stale)).toMatchObject({
+      ok: false,
+      code: "CONFLICT",
+    });
+  });
+
+  it("adds Malaysia template items by their fixed ids and refuses other unknown ids", () => {
+    // The release book's business country is Malaysia.
+    const row = {
+      name: "EPF",
+      type: "deduction",
+      expenseAccountId: null,
+      remittanceKey: null,
+      requiredReview: true,
+      active: true,
+    };
+    value(
+      savePayrollSetup(
+        ctx(),
+        base({
+          items: [
+            { id: "my-epf-employee", tempKey: "my-epf-employee", ...row },
+          ],
+        }),
+      ),
+    );
+    expect(setup().items.map((i) => i.id)).toEqual(["my-epf-employee"]);
+    expect(
+      savePayrollSetup(ctx(), base({ items: [{ id: "made-up", ...row }] })),
+    ).toMatchObject({ ok: false });
+    expect(
+      savePayrollSetup(
+        ctx(),
+        base({ items: [{ id: "my-pcb", ...row, type: "contribution" }] }),
+      ),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("writes nothing when nothing changed", () => {
+    item("Bonus", "earning");
+    const before = historyRows();
+    value(savePayrollSetup(ctx(), base()));
+    expect(historyRows()).toBe(before);
   });
 });

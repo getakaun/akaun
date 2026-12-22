@@ -20,7 +20,7 @@ import type {
 } from "$lib/first-year-allowance.js";
 import type { LedgerDb } from "../ledger/types.js";
 import { assetTaxSchemeVersions } from "./asset-tax-schemes.js";
-import { getSetting, SETTING_KEYS } from "../settings.js";
+import { getCompanyCountry } from "../settings.js";
 import { fixedAssetRegister } from "./fixed-assets.js";
 import { automaticUtilisation } from "$lib/capital-utilisation-policy.js";
 import { calculateUtilisation } from "$lib/capital-utilisation.js";
@@ -349,8 +349,8 @@ export function capitalDetail(
   const priorRollover = compareLive
     ? capitalRollover(db, worksheet, candidates, revision?.currency ?? "MYR")
     : null;
-  const configuredJurisdiction =
-    getSetting(db, SETTING_KEYS.taxJurisdiction) || null;
+  // New worksheets follow the business country (Settings → General).
+  const configuredJurisdiction = getCompanyCountry(db);
   const expectedJurisdiction =
     saved?.evidence.jurisdiction ?? configuredJurisdiction;
   // Defaults can change countries; prior tax balances must not follow implicitly.

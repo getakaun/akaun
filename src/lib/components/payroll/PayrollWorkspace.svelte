@@ -402,6 +402,12 @@
           </p>
         </div>
         <div class="topbar-right">
+          {#if data.permissions.settings}<a
+              class="btn-outline btn-sm"
+              href={resolve("/(app)/settings/payroll")}
+              aria-label="Payroll settings"
+              title="Payroll settings"><Settings2 size={16} /></a
+            >{/if}
           {#if data.permissions.draft}<a
               class="btn-primary"
               href={resolve("/payroll/new")}><Plus size={15} />New payroll</a

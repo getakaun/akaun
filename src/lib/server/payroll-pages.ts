@@ -191,7 +191,7 @@ export const payrollActions: Actions = {
 function parseJson(
   value: FormDataEntryValue | null,
 ): { ok: true; value: unknown } | { ok: false; reason: string } {
-  if (typeof value !== "string" || value.length > 50_000)
+  if (typeof value !== "string" || value.length > 100_000)
     return { ok: false, reason: "Invalid payroll form." };
   try {
     return { ok: true, value: JSON.parse(value) };

@@ -545,6 +545,8 @@ function approval(ctx: AppContext, documentId: number) {
       return refuse(
         "Remove the unavailable pay item and review payroll again.",
       );
+    if (line.assessment === "amount" && !line.amount.trim())
+      return refuse(`Enter an amount for ${item.name}.`);
     const amountMinor =
       line.assessment === "not_applicable" && !line.amount.trim()
         ? 0

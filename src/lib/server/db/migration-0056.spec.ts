@@ -13,14 +13,18 @@ import { integrityInputs } from "../queries/ledger.js";
 import { checkIntegrity } from "../ledger/integrity.js";
 
 describe("payroll additive migrations", () => {
-  it("preserves existing journals, movements and grants when upgrading from 0055", () => {
+  it("preserves existing journals, movements and grants through the configurable item migration", () => {
     const raw = new Database(":memory:");
     try {
       const migrations = readMigrationFiles({ migrationsFolder: "drizzle" });
       const target = migrations.findIndex((m) =>
         m.sql.some((s) => s.includes("CREATE TABLE `payroll_controls`")),
       );
+      const itemsMigration = migrations.findIndex((m) =>
+        m.sql.some((s) => s.includes("CREATE TABLE `payroll_items`")),
+      );
       expect(target).toBeGreaterThan(0);
+      expect(itemsMigration).toBeGreaterThan(target);
       applyMigrationRange(raw, 0, target - 1);
       const db = drizzle(raw, { schema }) as LedgerDb;
       db.insert(schema.users)
@@ -64,7 +68,7 @@ describe("payroll additive migrations", () => {
       const records = db.select().from(schema.ledgerRecords).all();
       const movements = db.select().from(schema.ledgerMovements).all();
       const grants = db.select().from(schema.userGrants).all();
-      applyMigrationRange(raw, target, migrations.length - 1);
+      applyMigrationRange(raw, target, itemsMigration);
       expect(db.select().from(schema.ledgerRecords).all()).toEqual(records);
       expect(db.select().from(schema.ledgerMovements).all()).toEqual(movements);
       expect(db.select().from(schema.userGrants).all()).toEqual(grants);
@@ -73,7 +77,7 @@ describe("payroll additive migrations", () => {
       expect(db.select().from(schema.payrollDocuments).all()).toEqual([]);
       expect(raw.query("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(checkIntegrity(integrityInputs(db)).ok).toBe(true);
-      applyMigrationRange(raw, target, migrations.length - 1);
+      applyMigrationRange(raw, target, itemsMigration);
       expect(db.select().from(schema.ledgerMovements).all()).toEqual(movements);
     } finally {
       raw.close();

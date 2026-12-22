@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from "$app/forms";
+  import type { SubmitFunction } from "@sveltejs/kit";
   import { resolve } from "$app/paths";
   import { Plus } from "@lucide/svelte";
   import SettingsNav from "$lib/components/settings/SettingsNav.svelte";
@@ -40,20 +41,23 @@
   let addGroup = $state(false);
   let addItem = $state(false);
   let pending = $state(false);
-  const save = () => {
-    pending = true;
-    return async ({
-      update,
-    }: {
-      update: (options?: { reset?: boolean }) => Promise<void>;
-    }) => {
-      try {
-        await update({ reset: false });
-      } finally {
-        pending = false;
+  function save(onSuccess?: () => void): SubmitFunction {
+    return ({ cancel }) => {
+      if (pending) {
+        cancel();
+        return;
       }
+      pending = true;
+      return async ({ update, result }) => {
+        try {
+          await update({ reset: false });
+          if (result.type === "success") onSuccess?.();
+        } finally {
+          pending = false;
+        }
+      };
     };
-  };
+  }
 </script>
 
 <svelte:head><title>Payroll settings - Akaun</title></svelte:head>
@@ -62,7 +66,7 @@
   <form
     method="POST"
     action="?/mapping"
-    use:enhance={save}
+    use:enhance={save(!wages && !group ? () => (addGroup = false) : undefined)}
     class="configuration-form"
   >
     <input
@@ -132,7 +136,7 @@
   <form
     method="POST"
     action="?/item"
-    use:enhance={save}
+    use:enhance={save(!item ? () => (addItem = false) : undefined)}
     class="configuration-form"
   >
     <input type="hidden" name="id" value={item?.id ?? ""} />
@@ -235,8 +239,9 @@
         <div class="set-section-head">
           <h2 class="set-section-title">Remittance groups</h2>
           <p class="set-section-sub">
-            Use one group for items owed to the same recipient and liability
-            account.
+            Use one group for items owed to the same recipient. Choose a
+            dedicated liability account with no previous entries when creating a
+            group.
           </p>
         </div>
         {#each groups as group (group.kind)}
@@ -293,7 +298,7 @@
             accounts and recipients before use.
           </p>
         </div>
-        <form method="POST" action="?/malaysia" use:enhance={save}>
+        <form method="POST" action="?/malaysia" use:enhance={save()}>
           <button class="btn-outline btn-sm" disabled={pending}
             >Add Malaysia template</button
           >

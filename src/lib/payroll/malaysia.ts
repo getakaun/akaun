@@ -11,19 +11,8 @@ export const MALAYSIA_PAY_ITEMS = [
   { id: "my-pcb", name: "PCB", type: "deduction" },
 ] as const;
 type StatutoryItemId = (typeof MALAYSIA_PAY_ITEMS)[number]["id"];
-const ids = new Set<string>(MALAYSIA_PAY_ITEMS.map((item) => item.id));
-
-export function isMalaysiaPayItem(id: string): boolean {
-  return ids.has(id);
-}
-
-export function hasMalaysiaPayItems(
-  items: { id: string; active: boolean }[],
-): boolean {
-  return MALAYSIA_PAY_ITEMS.every(({ id }) =>
-    items.some((item) => item.id === id && item.active),
-  );
-}
+// Reached through the registry in `./statutory.ts`, which the business
+// country selects; nothing else imports this file.
 
 export type MalaysiaYearToDate = { gross: number; epf: number; pcb: number };
 type ContributionBand = readonly [

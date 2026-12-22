@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { MalaysiaYearToDate } from "./payroll/malaysia.js";
 
 export const PAY_ITEM_TYPES = ["earning", "deduction", "contribution"] as const;
 export type PayItemType = (typeof PAY_ITEM_TYPES)[number];
@@ -18,29 +17,46 @@ const payLine = z.object({
   reason: z.string().trim().max(500).default(""),
 });
 export type PayrollLine = z.output<typeof payLine>;
+/** Before migration 0058 the statutory block was stored as `malaysia`.
+ *  Approved snapshots keep their `draft` as it was, so read either name. */
+function legacyStatutory(value: unknown): unknown {
+  if (
+    value &&
+    typeof value === "object" &&
+    "malaysia" in value &&
+    !("statutory" in value)
+  ) {
+    const { malaysia, ...rest } = value as Record<string, unknown>;
+    return { ...rest, statutory: malaysia };
+  }
+  return value;
+}
+const draftObject = z.object({
+  workerId: z.number().int().positive(),
+  periodStart: date,
+  periodEnd: date,
+  accountingDate: date,
+  cutoffReviewed: z.boolean().optional(),
+  gross: z.string().max(30),
+  particulars: z.string().trim().max(2000).default(""),
+  items: z.array(payLine).max(MAX_PAY_ITEMS),
+  // Automatic statutory rules of the business country's module
+  // (`$lib/payroll/statutory.ts`). Opening amounts are keyed by the module's
+  // opening fields.
+  statutory: z
+    .object({
+      confirmed: z.boolean(),
+      opening: z
+        .record(z.string().max(40), z.string().max(30))
+        .refine((opening) => Object.keys(opening).length <= 10, {
+          message: "Too many opening amounts.",
+        })
+        .optional(),
+    })
+    .optional(),
+});
 export const payrollDraftSchema = z
-  .object({
-    workerId: z.number().int().positive(),
-    periodStart: date,
-    periodEnd: date,
-    accountingDate: date,
-    cutoffReviewed: z.boolean().optional(),
-    gross: z.string().max(30),
-    particulars: z.string().trim().max(2000).default(""),
-    items: z.array(payLine).max(MAX_PAY_ITEMS),
-    malaysia: z
-      .object({
-        confirmed: z.boolean(),
-        opening: z
-          .object({
-            gross: z.string().max(30),
-            epf: z.string().max(30),
-            pcb: z.string().max(30),
-          })
-          .optional(),
-      })
-      .optional(),
-  })
+  .preprocess(legacyStatutory, draftObject)
   .refine((draft) => draft.periodStart <= draft.periodEnd, {
     message: "The period ends before it starts.",
   })
@@ -66,7 +82,8 @@ export type PayrollSnapshot = {
     rules: string;
     month: string;
     fromMonth: string;
-    yearToDate: MalaysiaYearToDate;
+    /** Keyed by the module's opening fields. */
+    yearToDate: Record<string, number>;
   };
   components: {
     itemId: string;

@@ -10,10 +10,10 @@
     type PayrollLine,
   } from "$lib/payroll.js";
   import {
-    hasMalaysiaPayItems,
-    isMalaysiaPayItem,
-    malaysiaPayrollMonth,
-  } from "$lib/payroll/malaysia.js";
+    hasStatutoryItems,
+    isStatutoryItemOf,
+    statutoryModuleFor,
+  } from "$lib/payroll/statutory.js";
   import PayrollSelect from "./PayrollSelect.svelte";
   import { parseMinor } from "$lib/money-input.js";
   import { AccountType, AccountSubType } from "$lib/enums.js";
@@ -45,8 +45,14 @@
   let { data, form }: { data: PageData; form: ActionData } = $props();
   const money = formatMinorAmount;
   const today = localToday();
+  // The business country's statutory rules (Settings → General), when Akaun
+  // has them; automatic mode also needs all of the module's items active.
+  const rules = $derived(statutoryModuleFor(data.statutory?.country));
+  const statutoryAvailable = $derived(
+    !!rules && hasStatutoryItems(rules, data.items),
+  );
   function blank(): PayrollDraft {
-    const auto = hasMalaysiaPayItems(data.items) && malaysiaPayrollMonth(today);
+    const auto = statutoryAvailable && !!rules?.coversMonth(today);
     return {
       workerId: 0,
       periodStart: today,
@@ -55,13 +61,13 @@
       cutoffReviewed: false,
       gross: "",
       particulars: "",
-      malaysia: auto ? { confirmed: false } : undefined,
+      statutory: auto ? { confirmed: false } : undefined,
       items: data.items
         .filter(
           (item) =>
             item.active &&
             item.requiredReview &&
-            (!auto || !isMalaysiaPayItem(item.id)),
+            (!auto || !isStatutoryItemOf(rules, item.id)),
         )
         .map((item) => blankItem(item.id)),
     };
@@ -86,18 +92,17 @@
     untrack(() => copyDraft(initialDocument?.draft ?? blank())),
   );
   let draft = $state<PayrollDraft>(untrack(() => copyDraft(initialDraft)));
-  const malaysiaAvailable = $derived(hasMalaysiaPayItems(data.items));
   const autoAllowedForMonth = $derived(
-    malaysiaAvailable && malaysiaPayrollMonth(draft.periodEnd),
+    statutoryAvailable && !!rules?.coversMonth(draft.periodEnd),
   );
-  function setMalaysiaMode(active: boolean) {
+  function setStatutoryMode(active: boolean) {
     if (active) {
-      draft.malaysia = { confirmed: false };
+      draft.statutory = { confirmed: false };
       draft.items = draft.items.filter(
-        (line) => !isMalaysiaPayItem(line.itemId),
+        (line) => !isStatutoryItemOf(rules, line.itemId),
       );
     } else {
-      draft.malaysia = undefined;
+      draft.statutory = undefined;
       for (const item of data.items) {
         if (
           item.active &&
@@ -113,7 +118,7 @@
     data.items.filter(
       (item) =>
         item.active &&
-        (!draft.malaysia || !isMalaysiaPayItem(item.id)) &&
+        (!draft.statutory || !isStatutoryItemOf(rules, item.id)) &&
         !draft.items.some((line) => line.itemId === item.id),
     ),
   );
@@ -969,7 +974,8 @@
                     }))}
                     onValueChange={(value) => {
                       draft.workerId = Number(value);
-                      if (draft.malaysia) draft.malaysia = { confirmed: false };
+                      if (draft.statutory)
+                        draft.statutory = { confirmed: false };
                     }}
                   />
                 </div>
@@ -1025,7 +1031,7 @@
                   placeholder="Required wage particulars and earning details"
                 ></textarea></label
               >
-              {#if malaysiaAvailable || draft.malaysia}
+              {#if statutoryAvailable || draft.statutory}
                 <div class="statutory-inputs">
                   <div class="field">
                     <label for="payroll-mode" class="field-label"
@@ -1035,90 +1041,85 @@
                       id="payroll-mode"
                       label="Statutory calculation"
                       placeholder="Choose calculation mode"
-                      value={draft.malaysia ? "auto" : "manual"}
+                      value={draft.statutory ? "auto" : "manual"}
                       disabled={!data.permissions.draft || saving}
                       options={[
-                        ...(autoAllowedForMonth || draft.malaysia
+                        ...(autoAllowedForMonth || draft.statutory
                           ? [
                               {
                                 value: "auto",
-                                label: "Automatic · Malaysia 2026",
+                                label: rules
+                                  ? `Automatic · ${rules.rulesName}`
+                                  : "Automatic",
                               },
                             ]
                           : []),
                         { value: "manual", label: "Manual amounts" },
                       ]}
                       onValueChange={(value) =>
-                        setMalaysiaMode(value === "auto")}
+                        setStatutoryMode(value === "auto")}
                     />
                     {#if !autoAllowedForMonth}<p class="field-hint">
-                        Automatic rules are available for 2026 pay months with
-                        the Malaysia template enabled.
+                        {#if rules}
+                          Automatic rules are available for {rules.coverage}
+                          with {rules.label} turned on in Payroll settings.
+                        {:else}
+                          The business country has no automatic statutory
+                          rules. Use manual amounts.
+                        {/if}
                       </p>{/if}
                   </div>
-                  {#if draft.malaysia}
+                  {#if draft.statutory && rules}
                     <label class="flex items-start gap-2 field">
                       <input
                         class="payroll-check"
                         type="checkbox"
-                        bind:checked={draft.malaysia.confirmed}
+                        bind:checked={draft.statutory.confirmed}
                       />
-                      <span
-                        >Malaysian employee aged 18–59, with EPF Part A, SOCSO
-                        first category, EIS, and resident PCB Category 1
-                        (single, no dependants). This month is regular base pay
-                        only, paid in the same month.</span
-                      >
+                      <span>{rules.eligibility}</span>
                     </label>
-                    <p class="field-hint">
-                      Use manual amounts for SKBBK participants, prior-employer
-                      income, optional tax claims, zakat, special tax treatment,
-                      or additional remuneration.
-                    </p>
-                    {#if !draft.periodEnd.startsWith("2026-01") || draft.malaysia.opening}
+                    <p class="field-hint">{rules.eligibilityHint}</p>
+                    {#if draft.periodEnd.slice(5, 7) !== "01" || draft.statutory.opening}
                       <label class="flex items-start gap-2 field">
                         <input
                           class="payroll-check"
                           type="checkbox"
-                          checked={!!draft.malaysia.opening}
+                          checked={!!draft.statutory.opening}
                           onchange={(event) => {
-                            if (draft.malaysia)
-                              draft.malaysia.opening = event.currentTarget
+                            if (draft.statutory)
+                              draft.statutory.opening = event.currentTarget
                                 .checked
-                                ? { gross: "", epf: "", pcb: "" }
+                                ? Object.fromEntries(
+                                    rules.openingFields.map(({ key }) => [
+                                      key,
+                                      "",
+                                    ]),
+                                  )
                                 : undefined;
                           }}
                         />
                         <span
-                          >Enter PCB opening balances for earlier months</span
+                          >Enter year-to-date opening balances for earlier
+                          months</span
                         >
                       </label>
-                      {#if draft.malaysia.opening}
+                      {#if draft.statutory.opening}
                         <div class="grid gap-3 sm:grid-cols-3">
-                          <label class="field"
-                            >Prior gross pay<input
-                              class="form-input"
-                              inputmode="decimal"
-                              maxlength="30"
-                              bind:value={draft.malaysia.opening.gross}
-                            /></label
-                          >
-                          <label class="field"
-                            >Prior employee EPF<input
-                              class="form-input"
-                              inputmode="decimal"
-                              maxlength="30"
-                              bind:value={draft.malaysia.opening.epf}
-                            /></label
-                          >
-                          <label class="field"
-                            >Prior PCB<input
-                              class="form-input"
-                              inputmode="decimal"
-                              maxlength="30"
-                              bind:value={draft.malaysia.opening.pcb}
-                            /></label
-                          >
+                          {#each rules.openingFields as field (field.key)}
+                            <label class="field"
+                              >{field.label}<input
+                                class="form-input"
+                                inputmode="decimal"
+                                maxlength="30"
+                                value={draft.statutory.opening[field.key] ?? ""}
+                                oninput={(event) => {
+                                  if (draft.statutory?.opening)
+                                    draft.statutory.opening[field.key] =
+                                      event.currentTarget.value;
+                                }}
+                              /></label
+                            >
+                          {/each}
                         </div>
                         <p class="field-hint">
                           Use this employer’s confirmed totals before this pay
@@ -1132,13 +1133,12 @@
                       {/if}
                     {/if}
                     <p class="field-hint">
-                      EPF, SOCSO, EIS and PCB amounts appear in the approval
-                      review.
+                      {rules.label} amounts appear in the approval review.
                     </p>
                   {/if}
                 </div>
               {/if}
-              {#if !draft.malaysia || draft.items.length}
+              {#if !draft.statutory || draft.items.length}
                 <div class="pay-items">
                   <div class="pay-items-heading">
                     <h2>Pay items</h2>
@@ -1231,7 +1231,7 @@
                     >{/if}
                 </div>
               {/if}
-              {#if !draft.malaysia}<dl class="draft-totals">
+              {#if !draft.statutory}<dl class="draft-totals">
                   <div>
                     <dt>Gross pay</dt>
                     <dd>MYR {money(draftTotals.gross)}</dd>
@@ -1260,7 +1260,10 @@
           >
             <h2 class="section-heading">Review payroll approval</h2>
             {#if review.snapshot.statutory}<p class="field-hint">
-                Calculated using the Malaysia 2026 rules for {review.snapshot
+                Calculated using the {rules?.ruleVersion ===
+                review.snapshot.statutory.rules
+                  ? rules.rulesName
+                  : review.snapshot.statutory.rules} rules for {review.snapshot
                   .statutory.month}.
               </p>{/if}
             <p class="mt-2">

@@ -1,26 +1,11 @@
 import { z } from "zod";
+import { countrySchema } from "./countries.js";
 
 export class AssetTaxSchemeError extends Error {}
-export const taxJurisdictionSchema = z
-  .string()
-  .trim()
-  .regex(/^[A-Z]{2}$/, "Use a two-letter tax jurisdiction code.");
-export const TAX_JURISDICTIONS = [
-  { code: "MY", label: "Malaysia" },
-  { code: "GB", label: "United Kingdom" },
-  { code: "US", label: "United States" },
-] as const;
-export function taxJurisdictionLabel(code: string | null | undefined) {
-  return (
-    TAX_JURISDICTIONS.find((j) => j.code === code)?.label ??
-    code ??
-    "Not selected"
-  );
-}
 export const assetTaxSchemeDefinitionSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
-    jurisdiction: taxJurisdictionSchema,
+    jurisdiction: countrySchema,
     yearFrom: z.number().int().min(2000).max(9999),
     yearTo: z.number().int().min(2000).max(9999).nullable(),
     method: z.enum(["original_cost", "reducing_balance"]),

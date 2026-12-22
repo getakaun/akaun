@@ -6,10 +6,10 @@ import {
 } from "./capital-utilisation-policy.js";
 import {
   appliedAssetTaxSchemeSchema,
-  taxJurisdictionSchema,
   calculateAssetTaxScheme,
   schemeApplies,
 } from "./asset-tax-scheme.js";
+import { countrySchema } from "./countries.js";
 
 export class CapitalAllowanceError extends Error {}
 const cents = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -56,7 +56,7 @@ export const capitalUseSchema = z
   );
 export const capitalInputSchema = z
   .object({
-    jurisdiction: taxJurisdictionSchema.nullable().optional(),
+    jurisdiction: countrySchema.nullable().optional(),
     evidence: text,
     rows: z.array(capitalRowSchema).max(10000),
     utilisation: z.array(capitalUseSchema).max(10000),

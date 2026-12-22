@@ -1326,7 +1326,7 @@ export async function buildEvalBook(options: {
     // -- Settings and the chart -------------------------------------------
     seedAccounts(db);
     setSetting(db, SETTING_KEYS.currencyCode, "MYR");
-    setSetting(db, SETTING_KEYS.taxJurisdiction, "MY");
+    setSetting(db, SETTING_KEYS.companyCountry, "MY");
     setSetting(db, SETTING_KEYS.companyName, t.business);
 
     const seeded = (code: number) =>

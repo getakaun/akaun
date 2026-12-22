@@ -1,10 +1,14 @@
 <script lang="ts">
   import { enhance } from "$app/forms";
+  import { beforeNavigate, goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { Plus } from "@lucide/svelte";
-  import type { SubmitFunction } from "@sveltejs/kit";
+  import { ChevronRight, LoaderCircle, Plus, X } from "@lucide/svelte";
+  import { toast } from "svelte-sonner";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
+  import { Switch } from "$lib/components/ui/switch/index.js";
+  import * as Collapsible from "$lib/components/ui/collapsible/index.js";
+  import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
   import SettingsNav from "$lib/components/settings/SettingsNav.svelte";
   import PayrollSelect from "$lib/components/payroll/PayrollSelect.svelte";
   import { AccountSubType, AccountType } from "$lib/enums.js";
@@ -13,30 +17,127 @@
     PAY_ITEM_TYPES,
     type PayItemType,
   } from "$lib/payroll.js";
-  import {
-    MALAYSIA_PAY_ITEMS,
-    isMalaysiaPayItem,
-  } from "$lib/payroll/malaysia.js";
+  import { statutoryModuleOfItem } from "$lib/payroll/statutory.js";
+  import { countryLabel } from "$lib/countries.js";
   import type { ActionData, PageData } from "./$types.js";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  type Item = PageData["items"][number];
-  type Group = PageData["mappings"][number];
-  const option = (id: number | string, label: string) => ({
+
+  // Everything on this page is staged here and written by the one Save, the
+  // same as the other settings pages. A row the user added has a `tempKey`;
+  // the server swaps a new group's tempKey for its real key in the same save,
+  // so a new pay item can point at a group that does not exist yet.
+  type GroupDraft = {
+    kind?: string;
+    tempKey?: string;
+    label: string;
+    liabilityAccountId: number | null;
+    payeeContactId: number | null;
+  };
+  type ItemDraft = {
+    id?: string;
+    tempKey?: string;
+    name: string;
+    type: PayItemType;
+    expenseAccountId: number | null;
+    remittanceKey: string | null;
+    requiredReview: boolean;
+    active: boolean;
+  };
+  type Draft = {
+    salary: {
+      expenseAccountId: number | null;
+      liabilityAccountId: number | null;
+    };
+    groups: GroupDraft[];
+    items: ItemDraft[];
+  };
+
+  const saved = $derived.by<Draft>(() => {
+    const salary = data.mappings.find((m) => m.kind === "salary");
+    return {
+      salary: {
+        expenseAccountId: salary?.expenseAccountId ?? null,
+        liabilityAccountId: salary?.liabilityAccountId ?? null,
+      },
+      groups: data.mappings
+        .filter((m) => m.kind !== "salary")
+        .map((m) => ({
+          kind: m.kind,
+          label: m.label,
+          liabilityAccountId: m.liabilityAccountId,
+          payeeContactId: m.payeeContactId,
+        })),
+      items: data.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        type: item.type,
+        expenseAccountId: item.expenseAccountId,
+        remittanceKey: item.remittanceKey,
+        requiredReview: item.requiredReview,
+        active: item.active,
+      })),
+    };
+  });
+
+  let draft = $state<Draft>({
+    salary: { expenseAccountId: null, liabilityAccountId: null },
+    groups: [],
+    items: [],
+  });
+  let openItems = $state<Record<string, boolean>>({});
+  let saving = $state(false);
+  let confirmLeave = $state(false);
+  let destination: URL | null = null;
+  let discarding = false;
+
+  function resetDraft() {
+    draft = JSON.parse(JSON.stringify(saved)) as Draft;
+    openItems = {};
+  }
+  $effect.pre(resetDraft);
+
+  const dirty = $derived(JSON.stringify(draft) !== JSON.stringify(saved));
+
+  beforeNavigate((navigation) => {
+    if (!dirty || discarding) return;
+    navigation.cancel();
+    if (navigation.willUnload) return;
+    destination = navigation.to?.url ?? null;
+    confirmLeave = true;
+  });
+
+  async function discardChanges() {
+    const target = destination;
+    if (!target) return;
+    destination = null;
+    discarding = true;
+    try {
+      // SvelteKit already resolved this destination in beforeNavigate.
+      // eslint-disable-next-line svelte/no-navigation-without-resolve
+      await goto(target);
+    } finally {
+      discarding = false;
+    }
+  }
+
+  // ---- Options ----
+  type Option = { value: string; label: string };
+  const option = (id: number | string, label: string): Option => ({
     value: String(id),
     label,
   });
-  const none = option("none", "Choose later");
-  const expenses = $derived(
-    data.accounts
-      .filter((account) => account.type === AccountType.Expense)
-      .map((account) => option(account.id, account.name)),
-  );
+  const later = option("none", "Choose later");
   const liabilityTypes = new Set<number>([
     AccountSubType.AccruedLiabilities,
     AccountSubType.OtherCurrentLiability,
     AccountSubType.TaxPayable,
   ]);
+  const expenses = $derived(
+    data.accounts
+      .filter((account) => account.type === AccountType.Expense)
+      .map((account) => option(account.id, account.name)),
+  );
   const liabilities = $derived(
     data.accounts
       .filter(
@@ -50,61 +151,132 @@
   const contacts = $derived(
     data.payees.map((contact) => option(contact.id, contact.name)),
   );
-  const salary = $derived(
-    data.mappings.find((mapping) => mapping.kind === "salary"),
+  const typeOptions = PAY_ITEM_TYPES.map((type) =>
+    option(type, PAY_ITEM_LABELS[type]),
   );
-  const groups = $derived(
-    data.mappings.filter((mapping) => mapping.kind !== "salary"),
-  );
+  const groupKey = (group: GroupDraft) => (group.kind ?? group.tempKey)!;
+  const groupName = (group: GroupDraft) =>
+    group.label.trim() || "Unnamed group";
   const groupOptions = $derived([
-    none,
-    ...groups.map((group) => option(group.kind, group.label || group.kind)),
+    later,
+    ...draft.groups.map((group) => option(groupKey(group), groupName(group))),
   ]);
-  const allTemplateItems = $derived(
-    MALAYSIA_PAY_ITEMS.every(({ id }) =>
-      data.items.some((item) => item.id === id),
-    ),
-  );
-  let editingGroup = $state<Group | null>();
-  let editingItem = $state<Item | null>();
-  let newType = $state<PayItemType>("earning");
-  let pending = $state(false);
+  const idValue = (value: number | null, empty = "") =>
+    value === null ? empty : String(value);
+  const toId = (value: string) =>
+    value && value !== "none" ? Number(value) : null;
 
-  function save(onSuccess?: () => void): SubmitFunction {
-    return ({ cancel }) => {
-      if (pending) {
-        cancel();
-        return;
+  // ---- Statutory items ----
+  // The business country (Settings → General) picks the rules. Only its own
+  // items count here: an item left over from another country's rules is an
+  // ordinary pay item on this page.
+  const statutory = $derived(data.statutory);
+  const isStatutoryItem = (id: string | undefined) =>
+    !!id && !!statutory?.payItems.some((item) => item.id === id);
+  const statutoryOn = $derived(
+    !!statutory &&
+      statutory.payItems.every(({ id }) =>
+        draft.items.some((item) => item.id === id && item.active),
+      ),
+  );
+
+  function setStatutory(on: boolean) {
+    if (!statutory) return;
+    for (const template of statutory.payItems) {
+      const row = draft.items.find((item) => item.id === template.id);
+      if (row) row.active = on;
+      else if (on) {
+        draft.items.push({
+          id: template.id,
+          tempKey: template.id,
+          name: template.name,
+          type: template.type,
+          expenseAccountId: null,
+          remittanceKey: null,
+          requiredReview: true,
+          active: true,
+        });
+        openItems[template.id] = true;
       }
-      pending = true;
-      return async ({ update, result }) => {
-        try {
-          await update({ reset: false });
-          if (result.type === "success") onSuccess?.();
-        } finally {
-          pending = false;
-        }
-      };
-    };
+    }
+    // Turning it off before saving takes back the rows it just added.
+    if (!on)
+      draft.items = draft.items.filter(
+        (item) => !(item.tempKey && isStatutoryItem(item.id)),
+      );
   }
 
-  function itemSummary(item: Item) {
-    const group = groups.find((group) => group.kind === item.remittanceKey);
+  // crypto.randomUUID needs a secure context, which a LAN install over plain
+  // HTTP is not. The key only has to be unique within this page.
+  let keySeq = 0;
+  const newKey = () => `new-${Date.now()}-${++keySeq}`;
+
+  // ---- Groups ----
+  function addGroup() {
+    draft.groups.push({
+      tempKey: newKey(),
+      label: "",
+      liabilityAccountId: null,
+      payeeContactId: null,
+    });
+  }
+  function removeGroup(group: GroupDraft) {
+    const key = groupKey(group);
+    draft.groups = draft.groups.filter((g) => g !== group);
+    for (const item of draft.items)
+      if (item.remittanceKey === key) item.remittanceKey = null;
+  }
+
+  // ---- Pay items ----
+  const itemKey = (item: ItemDraft) => (item.id ?? item.tempKey)!;
+  function addItem() {
+    const tempKey = newKey();
+    draft.items.push({
+      tempKey,
+      name: "",
+      type: "earning",
+      expenseAccountId: null,
+      remittanceKey: null,
+      requiredReview: false,
+      active: true,
+    });
+    openItems[tempKey] = true;
+  }
+  function removeItem(item: ItemDraft) {
+    draft.items = draft.items.filter((i) => i !== item);
+  }
+  function setType(item: ItemDraft, type: PayItemType) {
+    item.type = type;
+    // The server refuses an account an item type cannot use.
+    if (type === "deduction") item.expenseAccountId = null;
+    if (type === "earning") item.remittanceKey = null;
+  }
+  /** The country whose statutory rules an item belongs to, as a tag. */
+  function itemCountry(id: string | undefined) {
+    const owner = id ? statutoryModuleOfItem(id) : null;
+    return owner ? countryLabel(owner.country) : null;
+  }
+  function itemSummary(item: ItemDraft) {
+    const group = draft.groups.find((g) => groupKey(g) === item.remittanceKey);
     const needsAccount = item.type !== "deduction" && !item.expenseAccountId;
     const needsGroup = item.type !== "earning" && !group;
     const status = !item.active
       ? "Archived"
       : needsAccount || needsGroup
         ? "Needs setup"
-        : group?.label;
+        : group
+          ? groupName(group)
+          : null;
     return [
       PAY_ITEM_LABELS[item.type],
       status,
-      isMalaysiaPayItem(item.id) ? "Malaysia" : null,
+      itemCountry(item.id),
     ]
       .filter(Boolean)
       .join(" · ");
   }
+
+  const payload = $derived(JSON.stringify({ revision: data.revision, ...draft }));
 </script>
 
 <svelte:head><title>Payroll settings - Akaun</title></svelte:head>
@@ -128,21 +300,45 @@
       canManageSettings={data.canManageSettings}
       canManageUsers={data.canManageUsers}
     />
-    <div class="set-content">
+    <!-- The form is the column: the fields scroll, and the save footer sits
+         under them, outside the scroll, like a drawer's .sheet-foot. -->
+    <form
+      class="payroll-form"
+      method="POST"
+      action="?/save"
+      use:enhance={({ cancel }) => {
+        if (saving) {
+          cancel();
+          return;
+        }
+        saving = true;
+        return async ({ update, result }) => {
+          try {
+            await update({ reset: false });
+            if (result.type === "success")
+              toast.success("Payroll settings saved");
+            else if (result.type === "failure")
+              toast.error(
+                String(result.data?.error ?? "Payroll settings were not saved."),
+              );
+          } finally {
+            saving = false;
+          }
+        };
+      }}
+    >
+      <input type="hidden" name="setup" value={payload} />
+      <div class="set-content">
       {#if form?.error}<p role="alert" class="form-error">{form.error}</p>{/if}
-      {#if form?.message}<p role="status" class="set-section-sub">
-          {form.message}
-        </p>{/if}
 
-      <section class="set-section">
-        <div class="set-section-head">
-          <h2 class="set-section-title">Wage accounts</h2>
-          <p class="set-section-sub">
-            Choose where Akaun posts base pay and outstanding net wages.
-          </p>
-        </div>
-        <form method="POST" action="?/mapping" use:enhance={save()}>
-          <input type="hidden" name="kind" value="salary" />
+      <fieldset class="payroll-fields" disabled={saving}>
+        <section class="set-section">
+          <div class="set-section-head">
+            <h2 class="set-section-title">Wage accounts</h2>
+            <p class="set-section-sub">
+              Where pay is expensed, and what is still owed to staff.
+            </p>
+          </div>
           <div class="set-rows">
             <div class="set-row">
               <label class="set-row-label" for="wage-expense"
@@ -150,14 +346,12 @@
               ><PayrollSelect
                 id="wage-expense"
                 label="Wage expense"
-                name="expenseAccountId"
                 options={expenses}
                 placeholder="Choose an expense account"
                 triggerClass="set-input-right set-input-wide"
-                value={salary?.expenseAccountId
-                  ? String(salary.expenseAccountId)
-                  : ""}
-                disabled={pending}
+                value={idValue(draft.salary.expenseAccountId)}
+                onValueChange={(v) => (draft.salary.expenseAccountId = toId(v))}
+                disabled={saving}
               />
             </div>
             <div class="set-row">
@@ -166,316 +360,499 @@
               ><PayrollSelect
                 id="wage-liability"
                 label="Wages payable"
-                name="liabilityAccountId"
                 options={liabilities}
                 placeholder="Choose a liability account"
                 triggerClass="set-input-right set-input-wide"
-                value={salary?.liabilityAccountId
-                  ? String(salary.liabilityAccountId)
-                  : ""}
-                disabled={pending}
+                value={idValue(draft.salary.liabilityAccountId)}
+                onValueChange={(v) =>
+                  (draft.salary.liabilityAccountId = toId(v))}
+                disabled={saving}
               />
             </div>
           </div>
-          <Button class="mt-4" size="sm" type="submit" disabled={pending}
-            >Save wage accounts</Button
-          >
-        </form>
-      </section>
+        </section>
 
-      <section class="set-section">
-        <div class="set-section-head">
-          <h2 class="set-section-title">Remittance groups</h2>
-          <p class="set-section-sub">
-            Map a recipient to a dedicated liability account. Employee and
-            employer shares can use the same group.
-          </p>
-        </div>
-        {#if editingGroup !== undefined}
-          <form
-            method="POST"
-            action="?/mapping"
-            class="editor"
-            use:enhance={save(() => (editingGroup = undefined))}
-          >
-            <input type="hidden" name="kind" value={editingGroup?.kind ?? ""} />
-            <div class="field">
-              <label class="field-label" for="group-label">Group name</label
-              ><Input
-                id="group-label"
-                name="label"
-                value={editingGroup?.label ?? ""}
-                maxlength={100}
-                required
-              />
-            </div>
-            <div class="field">
-              <label class="field-label" for="group-liability"
-                >Liability account</label
-              ><PayrollSelect
-                id="group-liability"
-                label="Liability account"
-                name="liabilityAccountId"
-                options={liabilities}
-                placeholder="Choose an account"
-                value={editingGroup?.liabilityAccountId
-                  ? String(editingGroup.liabilityAccountId)
-                  : ""}
-                disabled={pending}
-              />
-            </div>
-            <div class="field">
-              <label class="field-label" for="group-recipient">Recipient</label
-              ><PayrollSelect
-                id="group-recipient"
-                label="Recipient"
-                name="payeeContactId"
-                options={contacts}
-                placeholder="Choose a contact"
-                value={editingGroup?.payeeContactId
-                  ? String(editingGroup.payeeContactId)
-                  : ""}
-                disabled={pending}
-              />
-            </div>
-            <div class="actions">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={pending}
-                onclick={() => (editingGroup = undefined)}>Cancel</Button
-              ><Button type="submit" disabled={pending}
-                >Save remittance group</Button
-              >
-            </div>
-          </form>
-        {:else}
-          {#if groups.length}<ul class="set-rows">
-              {#each groups as group (group.kind)}
-                <li class="set-row">
-                  <div>
-                    <div class="set-row-label">{group.label || group.kind}</div>
-                    <p class="set-section-sub">
-                      {contacts.find(
-                        (c) => c.value === String(group.payeeContactId),
-                      )?.label ?? "Recipient unavailable"} · {liabilities.find(
-                        (a) => a.value === String(group.liabilityAccountId),
-                      )?.label ?? "Account unavailable"}
-                    </p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={"Edit " + (group.label || group.kind)}
-                    disabled={pending}
-                    onclick={() => (editingGroup = group)}>Edit</Button
+        <section class="set-section">
+          <div class="set-section-head">
+            <h2 class="set-section-title">Statutory contributions</h2>
+            <p class="set-section-sub">
+              Contributions and tax worked out for you, following the business
+              country.
+            </p>
+          </div>
+          <div class="set-rows">
+            {#if statutory}
+              <div class="set-row">
+                <div>
+                  <label class="set-row-label" for="statutory-switch"
+                    >Calculate {statutory.label}</label
                   >
-                </li>
-              {/each}
-            </ul>{:else}<p class="set-section-sub">
-              No remittance groups yet.
-            </p>{/if}
-          <Button
-            class="mt-4"
-            size="sm"
-            disabled={pending}
-            onclick={() => (editingGroup = null)}
-            ><Plus size={15} /> Add remittance group</Button
-          >
-        {/if}
-      </section>
-
-      <section class="set-section">
-        <div class="set-section-head">
-          <h2 class="set-section-title">Pay items</h2>
-          <p class="set-section-sub">
-            Configure earnings, deductions, and employer contributions.
-          </p>
-        </div>
-        {#if editingItem !== undefined}
-          {@const type = editingItem?.type ?? newType}
-          <form
-            method="POST"
-            action="?/item"
-            class="editor"
-            use:enhance={save(() => (editingItem = undefined))}
-          >
-            <input type="hidden" name="id" value={editingItem?.id ?? ""} />
-            <div class="field">
-              <label class="field-label" for="item-name">Name</label><Input
-                id="item-name"
-                name="name"
-                value={editingItem?.name ?? ""}
-                maxlength={100}
-                required
-              />
-            </div>
-            {#if editingItem}<input
-                type="hidden"
-                name="type"
-                value={editingItem.type}
-              />{:else}
-              <div class="field">
-                <label class="field-label" for="item-type">Type</label
-                ><PayrollSelect
-                  id="item-type"
-                  label="Type"
-                  name="type"
-                  placeholder="Choose a type"
-                  value={newType}
-                  options={PAY_ITEM_TYPES.map((value) =>
-                    option(value, PAY_ITEM_LABELS[value]),
-                  )}
-                  onValueChange={(value) => (newType = value as PayItemType)}
-                  disabled={pending}
+                  <p class="set-desc">
+                    For eligible employees on regular payroll, {statutory.coverage}
+                    only. Adds the {statutory.payItems.length} statutory pay items
+                    below; give each one a remittance group.
+                  </p>
+                </div>
+                <Switch
+                  id="statutory-switch"
+                  checked={statutoryOn}
+                  onCheckedChange={setStatutory}
+                  disabled={saving}
                 />
               </div>
+            {:else}
+              <div class="set-row">
+                <p class="set-desc">
+                  {#if data.country}
+                    Akaun has no automatic statutory rules for {countryLabel(
+                      data.country,
+                    )} yet. Add contributions as pay items.
+                  {:else}
+                    Choose the business country in General settings to use
+                    statutory contributions.
+                  {/if}
+                </p>
+                {#if data.canSeeSettings}<a
+                    class="country-link"
+                    href={resolve("/(app)/settings?tab=general")}
+                    >{data.country ? "Change" : "Choose"} in General settings</a
+                  >{/if}
+              </div>
             {/if}
-            {#if type !== "deduction"}<div class="field">
-                <label class="field-label" for="item-expense"
-                  >Expense account</label
-                ><PayrollSelect
-                  id="item-expense"
-                  label="Expense account"
-                  name="expenseAccountId"
-                  options={[none, ...expenses]}
-                  placeholder="Choose before use"
-                  value={editingItem?.expenseAccountId
-                    ? String(editingItem.expenseAccountId)
-                    : "none"}
-                  disabled={pending}
-                />
-              </div>{/if}
-            {#if type !== "earning"}<div class="field">
-                <label class="field-label" for="item-group"
-                  >Remittance group</label
-                ><PayrollSelect
-                  id="item-group"
-                  label="Remittance group"
-                  name="remittanceKey"
-                  options={groupOptions}
-                  placeholder="Choose before use"
-                  value={editingItem?.remittanceKey ?? "none"}
-                  disabled={pending}
-                />
-              </div>{/if}
-            <div class="item-options">
-              <label
-                ><input
-                  type="checkbox"
-                  name="requiredReview"
-                  checked={editingItem?.requiredReview ?? false}
-                /> Review on every draft</label
-              >
-              <label
-                ><input
-                  type="checkbox"
-                  name="active"
-                  checked={editingItem?.active ?? true}
-                /> Available on drafts</label
-              >
-            </div>
-            <div class="actions">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={pending}
-                onclick={() => (editingItem = undefined)}>Cancel</Button
-              ><Button type="submit" disabled={pending}>Save pay item</Button>
-            </div>
-          </form>
-        {:else}
-          {#if data.items.length}<ul class="set-rows">
-              {#each data.items as item (item.id)}
-                <li class="set-row">
-                  <div>
-                    <div class="set-row-label">{item.name}</div>
-                    <p class="set-section-sub">{itemSummary(item)}</p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={"Edit " +
-                      item.name +
-                      " " +
-                      PAY_ITEM_LABELS[item.type]}
-                    disabled={pending}
-                    onclick={() => (editingItem = item)}>Edit</Button
-                  >
-                </li>
-              {/each}
-            </ul>{:else}<p class="set-section-sub">No pay items yet.</p>{/if}
-          <Button
-            class="mt-4"
-            size="sm"
-            disabled={pending}
-            onclick={() => {
-              newType = "earning";
-              editingItem = null;
-            }}><Plus size={15} /> Add pay item</Button
-          >
-        {/if}
-      </section>
+          </div>
+        </section>
 
-      <section class="set-section">
-        <div class="set-section-head">
-          <h2 class="set-section-title">Malaysia template</h2>
-          <p class="set-section-sub">
-            EPF, SOCSO, EIS and PCB can be calculated for eligible employees on
-            regular 2026 payroll. Assign the template items to the accounts and
-            recipients used by your business.
-          </p>
-        </div>
-        <div class="set-rows">
-          <div class="set-row">
-            <div>
-              <div class="set-row-label">Malaysia statutory pay items</div>
-              <p class="set-section-sub">
-                {allTemplateItems ? "Template added" : "Available to add"}
-              </p>
+        <section class="set-section">
+          <div class="set-section-head">
+            <h2 class="set-section-title">Remittance groups</h2>
+            <p class="set-section-sub">
+              Who receives deductions and contributions, and the account that
+              holds them until paid. Employee and employer shares can share a
+              group.
+            </p>
+          </div>
+          {#if draft.groups.length}
+            <div class="set-rows">
+              <div class="group-row group-head" aria-hidden="true">
+                <span>Name</span><span>Recipient</span><span
+                  >Liability account</span
+                ><span></span>
+              </div>
+              {#each draft.groups as group (groupKey(group))}
+                <div class="group-row">
+                  <Input
+                    aria-label="Group name"
+                    placeholder="Group name"
+                    maxlength={100}
+                    bind:value={group.label}
+                  />
+                  <PayrollSelect
+                    label={"Recipient for " + groupName(group)}
+                    options={contacts}
+                    placeholder="Choose recipient"
+                    value={idValue(group.payeeContactId)}
+                    onValueChange={(v) => (group.payeeContactId = toId(v))}
+                    disabled={saving}
+                  />
+                  <PayrollSelect
+                    label={"Liability account for " + groupName(group)}
+                    options={liabilities}
+                    placeholder="Choose account"
+                    value={idValue(group.liabilityAccountId)}
+                    onValueChange={(v) => (group.liabilityAccountId = toId(v))}
+                    disabled={saving}
+                  />
+                  {#if group.tempKey}
+                    <button
+                      type="button"
+                      class="row-remove"
+                      aria-label={"Remove " + groupName(group)}
+                      onclick={() => removeGroup(group)}><X size={14} /></button
+                    >
+                  {:else}<span></span>{/if}
+                </div>
+              {/each}
             </div>
-            {#if !allTemplateItems}<form
-                method="POST"
-                action="?/malaysia"
-                use:enhance={save()}
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  type="submit"
-                  disabled={pending}>Add template</Button
+          {:else}
+            <p class="set-section-sub">No remittance groups yet.</p>
+          {/if}
+          <button type="button" class="list-add" onclick={addGroup}
+            ><Plus size={14} /> Add group</button
+          >
+        </section>
+
+        <section class="set-section">
+          <div class="set-section-head">
+            <h2 class="set-section-title">Pay items</h2>
+            <p class="set-section-sub">What can appear on a payslip.</p>
+          </div>
+          {#if draft.items.length}
+            <div class="set-rows">
+              {#each draft.items as item (itemKey(item))}
+                {@const key = itemKey(item)}
+                <Collapsible.Root
+                  open={!!openItems[key]}
+                  onOpenChange={(next) => (openItems[key] = next)}
+                  class="item-row"
                 >
-              </form>{/if}
+                  <div class="item-head">
+                    <Collapsible.Trigger class="item-trigger">
+                      <ChevronRight
+                        size={14}
+                        class={"item-chevron" +
+                          (openItems[key] ? " is-open" : "")}
+                        aria-hidden="true"
+                      />
+                      <span class="item-text">
+                        <span class="set-row-label"
+                          >{item.name.trim() || "New pay item"}</span
+                        >
+                        <span class="set-desc">{itemSummary(item)}</span>
+                      </span>
+                    </Collapsible.Trigger>
+                    {#if item.tempKey}
+                      <button
+                        type="button"
+                        class="row-remove"
+                        aria-label={"Remove " + (item.name || "new pay item")}
+                        onclick={() => removeItem(item)}
+                        ><X size={14} /></button
+                      >
+                    {/if}
+                  </div>
+                  <Collapsible.Content class="item-body">
+                    <div class="item-fields">
+                      <div class="field">
+                        <label class="field-label" for={"name-" + key}
+                          >Name</label
+                        >
+                        <Input
+                          id={"name-" + key}
+                          maxlength={100}
+                          bind:value={item.name}
+                        />
+                      </div>
+                      {#if item.tempKey && !item.id}
+                        <div class="field">
+                          <label class="field-label" for={"type-" + key}
+                            >Type</label
+                          >
+                          <PayrollSelect
+                            id={"type-" + key}
+                            label="Type"
+                            options={typeOptions}
+                            placeholder="Choose a type"
+                            value={item.type}
+                            onValueChange={(v) =>
+                              setType(item, v as PayItemType)}
+                            disabled={saving}
+                          />
+                        </div>
+                      {/if}
+                      {#if item.type !== "deduction"}
+                        <div class="field">
+                          <label class="field-label" for={"expense-" + key}
+                            >Expense account</label
+                          >
+                          <PayrollSelect
+                            id={"expense-" + key}
+                            label="Expense account"
+                            options={[later, ...expenses]}
+                            placeholder="Choose later"
+                            value={idValue(item.expenseAccountId, "none")}
+                            onValueChange={(v) =>
+                              (item.expenseAccountId = toId(v))}
+                            disabled={saving}
+                          />
+                        </div>
+                      {/if}
+                      {#if item.type !== "earning"}
+                        <div class="field">
+                          <label class="field-label" for={"group-" + key}
+                            >Remittance group</label
+                          >
+                          <PayrollSelect
+                            id={"group-" + key}
+                            label="Remittance group"
+                            options={groupOptions}
+                            placeholder="Choose later"
+                            value={item.remittanceKey ?? "none"}
+                            onValueChange={(v) =>
+                              (item.remittanceKey = v === "none" ? null : v)}
+                            disabled={saving}
+                          />
+                        </div>
+                      {/if}
+                    </div>
+                    <div class="item-switches">
+                      <label class="item-switch"
+                        ><Switch
+                          size="sm"
+                          bind:checked={item.requiredReview}
+                          disabled={saving}
+                        /> Review on every draft</label
+                      >
+                      <label class="item-switch"
+                        ><Switch
+                          size="sm"
+                          bind:checked={item.active}
+                          disabled={saving}
+                        /> Available on drafts</label
+                      >
+                    </div>
+                  </Collapsible.Content>
+                </Collapsible.Root>
+              {/each}
+            </div>
+          {:else}
+            <p class="set-section-sub">No pay items yet.</p>
+          {/if}
+          <button type="button" class="list-add" onclick={addItem}
+            ><Plus size={14} /> Add pay item</button
+          >
+        </section>
+      </fieldset>
+
+      </div>
+
+      {#if dirty || saving}
+        <div class="payroll-foot">
+          <div class="payroll-foot-inner">
+            <span class="payroll-foot-note">Unsaved changes</span>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving}
+              onclick={resetDraft}>Discard</Button
+            >
+            <Button type="submit" disabled={saving}>
+              {#if saving}<LoaderCircle class="animate-spin" /> Saving…{:else}Save
+                changes{/if}
+            </Button>
           </div>
         </div>
-      </section>
-    </div>
+      {/if}
+    </form>
   </div>
 </div>
 
+<ConfirmDialog
+  bind:open={confirmLeave}
+  title="Unsaved changes"
+  description="You have unsaved payroll settings. Leave and discard them?"
+  confirmLabel="Discard changes"
+  cancelLabel="Keep editing"
+  onConfirm={discardChanges}
+/>
+
 <style>
-  .editor {
-    display: grid;
-    gap: 12px;
-  }
-  .editor .field {
+  .payroll-fields {
+    border: 0;
     margin: 0;
+    padding: 0;
+    min-width: 0;
   }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .item-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .item-options input {
-    accent-color: var(--primary);
+  .set-section + .set-section {
+    margin-top: 32px;
   }
   .form-error {
     color: var(--red);
+    margin: 0 0 16px;
+    max-width: 640px;
+  }
+  .payroll-form {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .payroll-foot {
+    flex-shrink: 0;
+    border-top: 1px solid var(--border);
+    background: var(--background);
+    padding: 12px 28px;
+  }
+  .payroll-foot-inner {
+    max-width: 640px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .payroll-foot-note {
+    margin-right: auto;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+
+  /* Remittance groups: one editable line per group. */
+  .group-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 28px;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .group-row:last-child {
+    border-bottom: none;
+  }
+  .group-head {
+    padding: 12px 0 0;
+    border-bottom: none;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .group-row :global([data-slot="select-trigger"]) {
+    width: 100%;
+  }
+
+  /* Pay items: a summary line that opens in place. */
+  :global(.item-row) {
+    border-bottom: 1px solid var(--border);
+  }
+  :global(.item-row:last-child) {
+    border-bottom: none;
+  }
+  .item-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  :global(.item-trigger) {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 0;
+    background: none;
+    border: none;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    border-radius: 6px;
+  }
+  :global(.item-trigger:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  :global(.item-chevron) {
+    flex-shrink: 0;
+    color: var(--muted-foreground);
+    transition: transform 0.15s;
+  }
+  :global(.item-chevron.is-open) {
+    transform: rotate(90deg);
+  }
+  .item-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .country-link {
+    flex-shrink: 0;
+    color: var(--primary);
+    text-decoration: none;
+    font-size: 13px;
+  }
+  .item-text .set-desc {
+    margin-top: 2px;
+  }
+  :global(.item-body) {
+    padding: 0 0 16px 24px;
+  }
+  .item-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 12px;
+  }
+  .item-fields :global([data-slot="select-trigger"]) {
+    width: 100%;
+  }
+  .item-switches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 20px;
+  }
+  .item-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .row-remove {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted-foreground);
+    cursor: pointer;
+  }
+  .row-remove:hover {
+    background: var(--red-soft);
+    color: var(--red);
+  }
+  .list-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    padding: 4px 2px;
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--primary);
+    cursor: pointer;
+  }
+  .list-add:hover {
+    text-decoration: underline;
+  }
+  .list-add:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* On a phone the settings page scrolls the document, not .set-content,
+     so the footer sticks to the bottom of the screen instead. */
+  @media (max-width: 767px) {
+    .payroll-foot {
+      position: sticky;
+      bottom: 0;
+      z-index: 5;
+      padding: 12px 16px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .group-row {
+      grid-template-columns: minmax(0, 1fr) 28px;
+    }
+    .group-row > :global(:first-child) {
+      grid-column: 1;
+    }
+    .group-row > :global(:nth-child(2)),
+    .group-row > :global(:nth-child(3)) {
+      grid-column: 1;
+    }
+    .group-row > :global(:last-child) {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .group-head {
+      display: none;
+    }
+    .item-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

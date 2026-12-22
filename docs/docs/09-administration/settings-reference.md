@@ -37,10 +37,14 @@ A reload of the page, or a closed browser tab, removes unsaved changes without a
 
 ## General
 
-The **General** tab has two parts: **Display** and **Numbering**.
+The **General** tab has two parts: **Business** and **Numbering**.
 
-### Display
+### Business
 
+- **Business country**: the country the business operates in. Annual tax worksheets use it as
+  their tax jurisdiction, and payroll uses it to choose its statutory rules. Today Akaun has
+  automatic statutory payroll rules for Malaysia only (EPF, SOCSO, EIS and PCB). The country is
+  separate from the currency.
 - **Currency**: the main currency of the book. All amounts show in this currency. Akaun changes
   the amounts of foreign records into it.
 - **Default payment account**: the account that new expenses and income use first. You can still
@@ -49,12 +53,16 @@ The **General** tab has two parts: **Display** and **Numbering**.
   **Default transaction account** on the **Ledger** tab.
 - **Chart of Accounts**: click **Open accounts →** to open the **Accounts** screen.
 
-Click **Save** under these rows to save **Currency**.
+Click **Save** under these rows to save **Business country** and **Currency**.
 
 :::caution
 
 **Currency** locks when the first record, quotation or invoice exists. An opening balance is also
 a record. After the lock, **Currency** shows a lock icon and you cannot change it.
+
+**Business country** locks when the first payslip with automatic statutory rules is approved, or
+the first tax worksheet is finalised. Before then you can change it. Existing worksheets keep the
+jurisdiction they were prepared with.
 
 :::
 

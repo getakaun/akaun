@@ -11,14 +11,13 @@ import {
   type PayrollSnapshot,
 } from "$lib/payroll.js";
 import {
-  MALAYSIA_PAY_ITEMS,
-  MALAYSIA_RULE_VERSION,
-  calculateMalaysiaPayroll,
-  hasMalaysiaPayItems,
-  isMalaysiaPayItem,
-  malaysiaPayrollMonth,
-  type MalaysiaYearToDate,
-} from "$lib/payroll/malaysia.js";
+  hasStatutoryItems,
+  isStatutoryItemOf,
+  statutoryModuleFor,
+  statutoryModuleOfItem,
+  type StatutoryPayrollModule,
+} from "$lib/payroll/statutory.js";
+import { countryLabel } from "$lib/countries.js";
 import {
   accounts,
   accountDefaults,
@@ -40,7 +39,7 @@ import { withClosingRefusal } from "./closing-refusal.js";
 import { withPayrollWrite } from "../payroll-ownership.js";
 import { runUnitOfWork, DeferrableEmitter } from "../unit-of-work.js";
 import { formatMinor, parseMinor, toMinor } from "../ledger/money.js";
-import { getSetting, SETTING_KEYS } from "../settings.js";
+import { getCompanyCountry, getSetting, SETTING_KEYS } from "../settings.js";
 import {
   createRecord,
   voidRecordInTransaction,
@@ -193,8 +192,24 @@ export function readPayroll(
   );
 }
 
+/** The business country's statutory rules as plain data for the pages, or
+ *  null when the country is unset or has no rules in Akaun. */
+function statutorySetup(module: StatutoryPayrollModule | null) {
+  return module
+    ? {
+        country: module.country,
+        label: module.label,
+        coverage: module.coverage,
+        payItems: module.payItems.map((item) => ({ ...item })),
+        openingFields: module.openingFields.map((field) => ({ ...field })),
+      }
+    : null;
+}
+
 export function readPayrollSetup(ctx: AppContext) {
   return perform(ctx, "read", () => ({
+    country: getCompanyCountry(ctx.db),
+    statutory: statutorySetup(statutoryModuleFor(getCompanyCountry(ctx.db))),
     mappings: ctx.db
       .select()
       .from(payrollMappings)
@@ -241,92 +256,108 @@ export function readPayrollSetup(ctx: AppContext) {
         can(ctx.locals, `payroll.${v}` as "payroll.draft"),
       ]),
     ),
+    revision: setupRevision(ctx),
   }));
 }
 
+/** A hash of every mapping and pay item, so one settings save cannot
+ *  overwrite a change someone else saved after the page was loaded. */
+function setupRevision(ctx: AppContext): string {
+  return hash({
+    mappings: ctx.db
+      .select()
+      .from(payrollMappings)
+      .orderBy(payrollMappings.kind)
+      .all(),
+    items: ctx.db.select().from(payrollItems).orderBy(payrollItems.id).all(),
+  });
+}
+
 export function savePayrollMapping(ctx: AppContext, input: unknown) {
-  return perform(ctx, "settings", () => {
-    const fields = parse(mappingSchema, input);
-    const mapping = { ...fields, kind: fields.kind ?? randomUUID() };
-    if (mapping.kind !== "salary" && mapping.expenseAccountId)
-      return refuse("Set expense accounts on the pay items that use them.");
-    const liability = activeAccount(
-      ctx,
-      mapping.liabilityAccountId,
-      AccountType.Liability,
+  return perform(ctx, "settings", () => applyMapping(ctx, input));
+}
+
+function applyMapping(ctx: AppContext, input: unknown) {
+  const fields = parse(mappingSchema, input);
+  const mapping = { ...fields, kind: fields.kind ?? randomUUID() };
+  if (mapping.kind !== "salary" && mapping.expenseAccountId)
+    return refuse("Set expense accounts on the pay items that use them.");
+  const liability = activeAccount(
+    ctx,
+    mapping.liabilityAccountId,
+    AccountType.Liability,
+  );
+  if (
+    ![
+      AccountSubType.AccruedLiabilities,
+      AccountSubType.OtherCurrentLiability,
+      AccountSubType.TaxPayable,
+    ].includes(liability.subType as 10)
+  )
+    return refuse(
+      "Use an accrued, other current, or tax liability for payroll.",
     );
-    if (
-      ![
-        AccountSubType.AccruedLiabilities,
-        AccountSubType.OtherCurrentLiability,
-        AccountSubType.TaxPayable,
-      ].includes(liability.subType as 10)
-    )
-      return refuse(
-        "Use an accrued, other current, or tax liability for payroll.",
-      );
+  if (
+    ctx.db
+      .select()
+      .from(accountDefaults)
+      .where(eq(accountDefaults.accountId, liability.id))
+      .get()
+  )
+    return refuse(
+      "Payroll liabilities must be separate from shared default accounts.",
+    );
+  if (mapping.expenseAccountId)
+    activeAccount(ctx, mapping.expenseAccountId, AccountType.Expense);
+  if (
+    mapping.kind === "salary" &&
+    (!mapping.expenseAccountId || mapping.payeeContactId !== null)
+  )
+    return refuse(
+      "Salary needs a wage expense mapping; its payee is the worker.",
+    );
+  if (
+    mapping.kind !== "salary" &&
+    (!mapping.payeeContactId ||
+      !ctx.db
+        .select()
+        .from(contacts)
+        .where(eq(contacts.id, mapping.payeeContactId))
+        .get())
+  )
+    return refuse("Choose the recipient for this remittance.");
+  const control = ctx.db
+    .select()
+    .from(payrollControls)
+    .where(eq(payrollControls.accountId, liability.id))
+    .get();
+  if (control && control.kind !== mapping.kind)
+    return refuse(
+      "Use a separate payroll liability account for each remittance group.",
+    );
+  if (!control) {
     if (
       ctx.db
         .select()
-        .from(accountDefaults)
-        .where(eq(accountDefaults.accountId, liability.id))
+        .from(ledgerMovements)
+        .where(eq(ledgerMovements.accountId, liability.id))
         .get()
     )
       return refuse(
-        "Payroll liabilities must be separate from shared default accounts.",
+        "This account has existing movements. Use a new payroll liability account; existing payroll balances need a reviewed opening reconciliation.",
       );
-    if (mapping.expenseAccountId)
-      activeAccount(ctx, mapping.expenseAccountId, AccountType.Expense);
-    if (
-      mapping.kind === "salary" &&
-      (!mapping.expenseAccountId || mapping.payeeContactId !== null)
-    )
-      return refuse(
-        "Salary needs a wage expense mapping; its payee is the worker.",
-      );
-    if (
-      mapping.kind !== "salary" &&
-      (!mapping.payeeContactId ||
-        !ctx.db
-          .select()
-          .from(contacts)
-          .where(eq(contacts.id, mapping.payeeContactId))
-          .get())
-    )
-      return refuse("Choose the recipient for this remittance.");
-    const control = ctx.db
-      .select()
-      .from(payrollControls)
-      .where(eq(payrollControls.accountId, liability.id))
-      .get();
-    if (control && control.kind !== mapping.kind)
-      return refuse(
-        "Use a separate payroll liability account for each remittance group.",
-      );
-    if (!control) {
-      if (
-        ctx.db
-          .select()
-          .from(ledgerMovements)
-          .where(eq(ledgerMovements.accountId, liability.id))
-          .get()
-      )
-        return refuse(
-          "This account has existing movements. Use a new payroll liability account; existing payroll balances need a reviewed opening reconciliation.",
-        );
-      ctx.db
-        .insert(payrollControls)
-        .values({ accountId: liability.id, kind: mapping.kind })
-        .run();
-    }
     ctx.db
-      .insert(payrollMappings)
-      .values(mapping)
-      .onConflictDoUpdate({ target: payrollMappings.kind, set: mapping })
+      .insert(payrollControls)
+      .values({ accountId: liability.id, kind: mapping.kind })
       .run();
-    history(ctx, "mapping", null);
-    return mapping;
-  });
+  }
+  ctx.db
+    .insert(payrollMappings)
+    .values(mapping)
+    .onConflictDoUpdate({ target: payrollMappings.kind, set: mapping })
+    .run();
+  history(ctx, "mapping", null);
+  return mapping;
 }
 
 const itemSchema = z.object({
@@ -340,71 +371,49 @@ const itemSchema = z.object({
 });
 
 export function savePayrollItem(ctx: AppContext, input: unknown) {
-  return perform(ctx, "settings", () => {
-    const item = parse(itemSchema, input);
-    if (item.id) {
-      const current = ctx.db
-        .select()
-        .from(payrollItems)
-        .where(eq(payrollItems.id, item.id))
-        .get();
-      if (!current) return refuse("That pay item no longer exists.");
-      if (current.type !== item.type)
-        return refuse("Create a new pay item to change its type.");
-    }
-    if (item.type === "deduction" && item.expenseAccountId)
-      return refuse("Employee deductions do not use an expense account.");
-    if (item.type === "earning" && item.remittanceKey)
-      return refuse("Earnings are paid to the employee.");
-    if (item.expenseAccountId)
-      activeAccount(ctx, item.expenseAccountId, AccountType.Expense);
-    if (
-      item.remittanceKey &&
-      (item.remittanceKey === "salary" ||
-        !ctx.db
-          .select()
-          .from(payrollMappings)
-          .where(eq(payrollMappings.kind, item.remittanceKey))
-          .get())
-    )
-      return refuse("Choose an existing remittance group.");
-    if (item.active && item.requiredReview) {
-      const required = ctx.db
-        .select({ id: payrollItems.id })
-        .from(payrollItems)
-        .where(
-          and(
-            eq(payrollItems.active, true),
-            eq(payrollItems.requiredReview, true),
-          ),
-        )
-        .all();
-      if (required.filter((row) => row.id !== item.id).length >= MAX_PAY_ITEMS)
-        return refuse(
-          "This book already has the maximum number of required pay items.",
-        );
-    }
-    const row = { ...item, id: item.id ?? randomUUID() };
-    ctx.db
-      .insert(payrollItems)
-      .values(row)
-      .onConflictDoUpdate({ target: payrollItems.id, set: row })
-      .run();
-    history(ctx, "pay_item", null);
-    return row;
-  });
+  return perform(ctx, "settings", () => applyItem(ctx, input));
 }
 
-export function installMalaysiaPayrollTemplate(ctx: AppContext) {
-  return perform(ctx, "settings", () => {
-    const added = ctx.db
-      .insert(payrollItems)
-      .values(
-        MALAYSIA_PAY_ITEMS.map((item) => ({ ...item, requiredReview: true })),
-      )
-      .onConflictDoNothing({ target: payrollItems.id })
-      .returning({ id: payrollItems.id })
-      .all();
+/** `allowTemplate` lets a statutory pay item be created under its fixed id,
+ *  which is how the settings page's statutory switch adds them. Only the
+ *  business country's own items may be created; an existing one from another
+ *  country can still be edited or archived. */
+function applyItem(ctx: AppContext, input: unknown, allowTemplate = false) {
+  const item = parse(itemSchema, input);
+  if (item.id) {
+    const current = ctx.db
+      .select()
+      .from(payrollItems)
+      .where(eq(payrollItems.id, item.id))
+      .get();
+    const owner = current ? null : statutoryModuleOfItem(item.id);
+    const template = owner?.payItems.find(({ id }) => id === item.id);
+    if (!current && !(allowTemplate && template))
+      return refuse("That pay item no longer exists.");
+    if (owner && owner !== statutoryModuleFor(getCompanyCountry(ctx.db)))
+      return refuse(
+        `Set the business country to ${countryLabel(owner.country)} in Settings → General to use ${owner.label}.`,
+      );
+    if ((current?.type ?? template?.type) !== item.type)
+      return refuse("Create a new pay item to change its type.");
+  }
+  if (item.type === "deduction" && item.expenseAccountId)
+    return refuse("Employee deductions do not use an expense account.");
+  if (item.type === "earning" && item.remittanceKey)
+    return refuse("Earnings are paid to the employee.");
+  if (item.expenseAccountId)
+    activeAccount(ctx, item.expenseAccountId, AccountType.Expense);
+  if (
+    item.remittanceKey &&
+    (item.remittanceKey === "salary" ||
+      !ctx.db
+        .select()
+        .from(payrollMappings)
+        .where(eq(payrollMappings.kind, item.remittanceKey))
+        .get())
+  )
+    return refuse("Choose an existing remittance group.");
+  if (item.active && item.requiredReview) {
     const required = ctx.db
       .select({ id: payrollItems.id })
       .from(payrollItems)
@@ -415,12 +424,135 @@ export function installMalaysiaPayrollTemplate(ctx: AppContext) {
         ),
       )
       .all();
-    if (required.length > MAX_PAY_ITEMS)
+    if (required.filter((row) => row.id !== item.id).length >= MAX_PAY_ITEMS)
       return refuse(
-        "There are too many required pay items to add this template.",
+        "This book already has the maximum number of required pay items.",
       );
-    if (added.length) history(ctx, "malaysia_template", null);
-    return { added: added.length };
+  }
+  const row = { ...item, id: item.id ?? randomUUID() };
+  ctx.db
+    .insert(payrollItems)
+    .values(row)
+    .onConflictDoUpdate({ target: payrollItems.id, set: row })
+    .run();
+  history(ctx, "pay_item", null);
+  return row;
+}
+
+const setupGroupSchema = z.object({
+  kind: z.string().min(1).max(80).optional(),
+  tempKey: z.string().min(1).max(80).optional(),
+  label: z.string(),
+  liabilityAccountId: id.nullable(),
+  payeeContactId: id.nullable(),
+});
+const setupSchema = z.object({
+  revision: z.string(),
+  salary: z.object({
+    expenseAccountId: id.nullable(),
+    liabilityAccountId: id.nullable(),
+  }),
+  groups: z.array(setupGroupSchema).max(200),
+  items: z
+    .array(
+      itemSchema.extend({
+        tempKey: z.string().min(1).max(80).optional(),
+        name: z.string(),
+      }),
+    )
+    .max(500),
+});
+
+/**
+ * The settings page's one Save: wage accounts, remittance groups and pay
+ * items in a single transaction, so a refusal anywhere leaves nothing half
+ * saved. Only rows that differ from what is stored are written; an
+ * untouched group is not checked again against today's account rules.
+ * Nothing is deleted: rows left out of the input are left as they are.
+ */
+export function savePayrollSetup(ctx: AppContext, input: unknown) {
+  return perform(ctx, "settings", () => {
+    const setup = parse(setupSchema, input);
+    if (setup.revision !== setupRevision(ctx))
+      throw new Rollback(
+        fail("CONFLICT", "Payroll settings changed. Reload and try again."),
+      );
+    const mappings = new Map(
+      ctx.db
+        .select()
+        .from(payrollMappings)
+        .all()
+        .map((row) => [row.kind, row]),
+    );
+    const same = (
+      row: Record<string, unknown> | undefined,
+      next: Record<string, unknown>,
+    ) => !!row && Object.entries(next).every(([key, v]) => row[key] === v);
+
+    const salary = mappings.get("salary");
+    const wages = {
+      label: "Wages",
+      expenseAccountId: setup.salary.expenseAccountId,
+      liabilityAccountId: setup.salary.liabilityAccountId,
+      payeeContactId: null,
+    };
+    const wagesBlank = !wages.expenseAccountId && !wages.liabilityAccountId;
+    if (!(salary ? same(salary, wages) : wagesBlank)) {
+      if (!wages.expenseAccountId || !wages.liabilityAccountId)
+        return refuse("Choose both wage accounts.");
+      applyMapping(ctx, { kind: "salary", ...wages });
+    }
+
+    const kinds = new Map<string, string>();
+    for (const group of setup.groups) {
+      const label = group.label.trim();
+      if (!label) return refuse("Name every remittance group.");
+      if (group.kind === "salary" || (group.kind && !mappings.has(group.kind)))
+        return refuse(`${label} no longer exists. Reload and try again.`);
+      if (!group.liabilityAccountId)
+        return refuse(`Choose a liability account for ${label}.`);
+      if (!group.payeeContactId)
+        return refuse(`Choose the recipient for ${label}.`);
+      const fields = {
+        label,
+        expenseAccountId: null,
+        liabilityAccountId: group.liabilityAccountId,
+        payeeContactId: group.payeeContactId,
+      };
+      const kind = group.kind ?? randomUUID();
+      if (group.tempKey) kinds.set(group.tempKey, kind);
+      if (group.kind && same(mappings.get(group.kind), fields)) continue;
+      applyMapping(ctx, { kind, ...fields });
+    }
+
+    const stored = new Map(
+      ctx.db
+        .select()
+        .from(payrollItems)
+        .all()
+        .map((row) => [row.id, row]),
+    );
+    // Archive before activating, so swapping one required item for another
+    // in the same save is not refused by the required-item cap.
+    const items = [...setup.items].sort(
+      (a, b) => Number(a.active) - Number(b.active),
+    );
+    for (const item of items) {
+      const fields = {
+        name: item.name.trim(),
+        type: item.type,
+        requiredReview: item.requiredReview,
+        active: item.active,
+        expenseAccountId: item.expenseAccountId,
+        remittanceKey: item.remittanceKey
+          ? (kinds.get(item.remittanceKey) ?? item.remittanceKey)
+          : null,
+      };
+      if (!fields.name) return refuse("Name every pay item.");
+      if (item.id && same(stored.get(item.id), fields)) continue;
+      applyItem(ctx, { id: item.id, ...fields }, true);
+    }
+    return { revision: setupRevision(ctx) };
   });
 }
 
@@ -500,21 +632,27 @@ function issuedPayrollForYear(ctx: AppContext, workerId: number, year: string) {
     .filter((row) => !row.voided);
 }
 
-function malaysiaApproval(
+/** Automatic statutory lines for one payslip under the business country's
+ *  module. The year-to-date chain (carry forward from the previous month's
+ *  approved payslip, or opening amounts) is keyed by the module's opening
+ *  fields. */
+function statutoryApproval(
   ctx: AppContext,
+  module: StatutoryPayrollModule,
   draft: PayrollDraft,
   gross: number,
   issued: ReturnType<typeof issuedPayrollForYear>,
 ) {
   const month = draft.periodEnd.slice(0, 7);
   const year = month.slice(0, 4);
-  if (!draft.malaysia || !draft.malaysia.confirmed)
+  const country = countryLabel(module.country);
+  if (!draft.statutory || !draft.statutory.confirmed)
     return refuse(
-      "Confirm this employee meets the Malaysia automatic payroll conditions.",
+      `Confirm this employee meets the ${country} automatic payroll conditions.`,
     );
-  if (!malaysiaPayrollMonth(month))
+  if (!module.coversMonth(month))
     return refuse(
-      "The Malaysia automatic rules cover 2026 pay months. Use reviewed manual amounts for other years.",
+      `The ${country} automatic rules cover ${module.coverage}. Use reviewed manual amounts for other months.`,
     );
   if (
     draft.periodStart.slice(0, 7) !== month ||
@@ -523,9 +661,9 @@ function malaysiaApproval(
     return refuse(
       "Automatic payroll requires a single pay month with the accounting and expected payment dates in that month.",
     );
-  if (draft.items.some((line) => isMalaysiaPayItem(line.itemId)))
+  if (draft.items.some((line) => isStatutoryItemOf(module, line.itemId)))
     return refuse(
-      "Remove manually entered Malaysia statutory items before using automatic calculation.",
+      `Remove manually entered ${module.label} items before using automatic calculation.`,
     );
   if (
     draft.items.some(
@@ -544,10 +682,12 @@ function malaysiaApproval(
   const priorMonth =
     year + "-" + String(Number(month.slice(5)) - 1).padStart(2, "0");
   const prior = previous?.snapshot?.statutory;
-  let opening: MalaysiaYearToDate = { gross: 0, epf: 0, pcb: 0 };
+  const zero = () =>
+    Object.fromEntries(module.openingFields.map(({ key }) => [key, 0]));
+  let opening: Record<string, number> = zero();
   let fromMonth = month;
   if (prior?.month === priorMonth) {
-    if (draft.malaysia.opening)
+    if (draft.statutory.opening)
       return refuse(
         "Clear opening balances to carry forward the prior automatic payroll.",
       );
@@ -584,51 +724,49 @@ function malaysiaApproval(
           "Prior automatic wages must be fully paid in their own pay months before PCB can carry forward.",
         );
     }
-    opening = prior.yearToDate;
+    opening = { ...zero(), ...prior.yearToDate };
   } else if (!month.endsWith("-01")) {
-    if (!draft.malaysia.opening)
+    if (!draft.statutory.opening)
       return refuse(
         "Enter PCB opening balances for earlier months of this tax year, or issue the preceding month in Akaun.",
       );
-    const amounts = draft.malaysia.opening;
-    opening = {
-      gross: minor(amounts.gross),
-      epf: minor(amounts.epf),
-      pcb: minor(amounts.pcb),
-    };
-  } else if (draft.malaysia.opening) {
+    const amounts = draft.statutory.opening;
+    opening = Object.fromEntries(
+      module.openingFields.map(({ key }) => [key, minor(amounts[key] ?? "")]),
+    );
+  } else if (draft.statutory.opening) {
     return refuse(
       "January starts with zero year-to-date amounts. Clear the PCB opening balances.",
     );
   }
 
-  let amounts: ReturnType<typeof calculateMalaysiaPayroll>;
+  let amounts: Record<string, number>;
   try {
-    amounts = calculateMalaysiaPayroll(month, gross, opening);
+    amounts = module.calculate(month, gross, opening);
   } catch (error) {
     return refuse(
       error instanceof Error
         ? error.message
-        : "Malaysia payroll amounts could not be calculated.",
+        : `${country} payroll amounts could not be calculated.`,
     );
   }
-  const lines: PayrollLine[] = MALAYSIA_PAY_ITEMS.map(({ id }) => ({
+  const lines: PayrollLine[] = module.payItems.map(({ id }) => ({
     itemId: id,
     assessment: "amount",
     amount: formatMinor(amounts[id]),
-    reason: MALAYSIA_RULE_VERSION,
+    reason: module.ruleVersion,
   }));
   return {
     lines,
     statutory: {
-      rules: MALAYSIA_RULE_VERSION,
+      rules: module.ruleVersion,
       month,
       fromMonth,
-      yearToDate: {
-        gross: safe(opening.gross + gross),
-        epf: safe(opening.epf + amounts["my-epf-employee"]),
-        pcb: safe(opening.pcb + amounts["my-pcb"]),
-      },
+      yearToDate: Object.fromEntries(
+        Object.entries(module.yearToDate(opening, gross, amounts)).map(
+          ([key, amount]) => [key, safe(amount)],
+        ),
+      ),
     },
   };
 }
@@ -679,16 +817,21 @@ function approval(ctx: AppContext, documentId: number) {
     .where(eq(payrollItems.active, true))
     .orderBy(payrollItems.id)
     .all();
-  if (draft.malaysia && !hasMalaysiaPayItems(definitions))
+  const module = statutoryModuleFor(getCompanyCountry(ctx.db));
+  if (draft.statutory && !module)
     return refuse(
-      "Install the Malaysia template and enable all of its items in Payroll settings.",
+      "Automatic statutory payroll follows the business country. Choose a country with statutory rules in Settings → General, or use manual amounts.",
+    );
+  if (draft.statutory && module && !hasStatutoryItems(module, definitions))
+    return refuse(
+      `Turn on “Calculate ${module.label}” in Payroll settings and keep all of its items active.`,
     );
   const month = draft.periodEnd.slice(0, 7);
-  const issued = malaysiaPayrollMonth(month)
+  const issued = module?.coversMonth(month)
     ? issuedPayrollForYear(ctx, draft.workerId, month.slice(0, 4))
     : [];
   if (
-    !draft.malaysia &&
+    !draft.statutory &&
     issued.some(
       (row) => row.snapshot?.statutory && row.snapshot.statutory.month >= month,
     )
@@ -696,9 +839,10 @@ function approval(ctx: AppContext, documentId: number) {
     return refuse(
       "This pay period is already covered by automatic payroll. Use the correction workflow.",
     );
-  const automatic = draft.malaysia
-    ? malaysiaApproval(ctx, draft, grossMinor, issued)
-    : undefined;
+  const automatic =
+    draft.statutory && module
+      ? statutoryApproval(ctx, module, draft, grossMinor, issued)
+      : undefined;
   const effectiveLines = [...draft.items, ...(automatic?.lines ?? [])];
   const lines = new Map(effectiveLines.map((line) => [line.itemId, line]));
   const active = new Map(definitions.map((item) => [item.id, item]));

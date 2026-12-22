@@ -816,7 +816,10 @@
                   if (result.type === "redirect") saved = true;
                   await update();
                   if (result.type === "redirect") {
-                    initialDraft = copyDraft(draft);
+                    initialDraft = copyDraft(
+                      data.editorDocument?.draft ?? draft,
+                    );
+                    draft = copyDraft(initialDraft);
                     expectedVersion = data.editorDocument?.version;
                     saved = false;
                   }

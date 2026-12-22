@@ -106,7 +106,12 @@ export function issuePaymentReceipt(
     }
 
     const customer = db
-      .select({ name: contacts.legalName })
+      .select({
+        name: contacts.legalName,
+        address: contacts.address,
+        registrationNo: contacts.registrationNo,
+        phone: contacts.phone,
+      })
       .from(contacts)
       .where(eq(contacts.id, record.contactId!))
       .get();
@@ -182,6 +187,9 @@ export function issuePaymentReceipt(
           layoutKey: isLayoutKey(layoutKey) ? layoutKey : DEFAULT_LAYOUT_KEY,
           letterheadPath,
           customerName: customer.name,
+          customerAddress: customer.address,
+          customerRegistrationNo: customer.registrationNo,
+          customerPhone: customer.phone,
           paymentDate: record.date,
           currency: record.currency,
           amountMinor: funding.amountMinor,

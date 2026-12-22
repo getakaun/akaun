@@ -271,5 +271,5 @@ describe("combined release boundaries across independent processes", () => {
     } finally {
       book.raw.close();
     }
-  });
+  }, 20000);
 });

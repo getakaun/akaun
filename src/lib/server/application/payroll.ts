@@ -11,7 +11,7 @@ import {
   type PayrollSnapshot,
 } from "$lib/payroll.js";
 import {
-  hasStatutoryItems,
+  activeStatutoryItems,
   isStatutoryItemOf,
   statutoryModuleFor,
   statutoryModuleOfItem,
@@ -206,6 +206,31 @@ function statutorySetup(module: StatutoryPayrollModule | null) {
     : null;
 }
 
+/** Catalog items follow the country. Rows for them store local overrides only. */
+function payrollPayItems(
+  ctx: AppContext,
+  module = statutoryModuleFor(getCompanyCountry(ctx.db)),
+) {
+  const rows = ctx.db
+    .select()
+    .from(payrollItems)
+    .orderBy(payrollItems.name, payrollItems.id)
+    .all();
+  const custom = rows.filter((row) => !statutoryModuleOfItem(row.id));
+  const overrides = new Map(rows.map((row) => [row.id, row]));
+  const statutory = (module?.payItems ?? []).map((item) => {
+    const saved = overrides.get(item.id);
+    return {
+      ...item,
+      requiredReview: true,
+      active: saved?.active ?? true,
+      expenseAccountId: saved?.expenseAccountId ?? null,
+      remittanceKey: saved?.remittanceKey ?? null,
+    };
+  });
+  return [...statutory, ...custom];
+}
+
 export function readPayrollSetup(ctx: AppContext) {
   return perform(ctx, "read", () => ({
     country: getCompanyCountry(ctx.db),
@@ -215,11 +240,7 @@ export function readPayrollSetup(ctx: AppContext) {
       .from(payrollMappings)
       .orderBy(payrollMappings.label, payrollMappings.kind)
       .all(),
-    items: ctx.db
-      .select()
-      .from(payrollItems)
-      .orderBy(payrollItems.name, payrollItems.id)
-      .all(),
+    items: payrollPayItems(ctx),
     reconciliation: payrollReconciliation(ctx.db),
     workers: ctx.db
       .select({ id: contacts.id, name: contacts.legalName })
@@ -264,6 +285,7 @@ export function readPayrollSetup(ctx: AppContext) {
  *  overwrite a change someone else saved after the page was loaded. */
 function setupRevision(ctx: AppContext): string {
   return hash({
+    country: getCompanyCountry(ctx.db),
     mappings: ctx.db
       .select()
       .from(payrollMappings)
@@ -374,28 +396,28 @@ export function savePayrollItem(ctx: AppContext, input: unknown) {
   return perform(ctx, "settings", () => applyItem(ctx, input));
 }
 
-/** `allowTemplate` lets a statutory pay item be created under its fixed id,
- *  which is how the settings page's statutory switch adds them. Only the
- *  business country's own items may be created; an existing one from another
- *  country can still be edited or archived. */
-function applyItem(ctx: AppContext, input: unknown, allowTemplate = false) {
+function applyItem(ctx: AppContext, input: unknown) {
   const item = parse(itemSchema, input);
+  const owner = item.id ? statutoryModuleOfItem(item.id) : null;
+  if (owner && owner.country !== getCompanyCountry(ctx.db))
+    return refuse(
+      `Set the business country to ${countryLabel(owner.country)} in Settings → General to use ${owner.label}.`,
+    );
   if (item.id) {
-    const current = ctx.db
-      .select()
-      .from(payrollItems)
-      .where(eq(payrollItems.id, item.id))
-      .get();
-    const owner = current ? null : statutoryModuleOfItem(item.id);
-    const template = owner?.payItems.find(({ id }) => id === item.id);
-    if (!current && !(allowTemplate && template))
-      return refuse("That pay item no longer exists.");
-    if (owner && owner !== statutoryModuleFor(getCompanyCountry(ctx.db)))
-      return refuse(
-        `Set the business country to ${countryLabel(owner.country)} in Settings → General to use ${owner.label}.`,
-      );
-    if ((current?.type ?? template?.type) !== item.type)
+    const current =
+      owner?.payItems.find(({ id }) => id === item.id) ??
+      ctx.db
+        .select()
+        .from(payrollItems)
+        .where(eq(payrollItems.id, item.id))
+        .get();
+    if (!current) return refuse("That pay item no longer exists.");
+    if (current.type !== item.type)
       return refuse("Create a new pay item to change its type.");
+    if (owner && (item.name !== current.name || !item.requiredReview))
+      return refuse(
+        "System pay items have a fixed name and review policy. Disable an item if it does not apply.",
+      );
   }
   if (item.type === "deduction" && item.expenseAccountId)
     return refuse("Employee deductions do not use an expense account.");
@@ -414,17 +436,10 @@ function applyItem(ctx: AppContext, input: unknown, allowTemplate = false) {
   )
     return refuse("Choose an existing remittance group.");
   if (item.active && item.requiredReview) {
-    const required = ctx.db
-      .select({ id: payrollItems.id })
-      .from(payrollItems)
-      .where(
-        and(
-          eq(payrollItems.active, true),
-          eq(payrollItems.requiredReview, true),
-        ),
-      )
-      .all();
-    if (required.filter((row) => row.id !== item.id).length >= MAX_PAY_ITEMS)
+    const required = payrollPayItems(ctx).filter(
+      (row) => row.active && row.requiredReview && row.id !== item.id,
+    );
+    if (required.length >= MAX_PAY_ITEMS)
       return refuse(
         "This book already has the maximum number of required pay items.",
       );
@@ -525,13 +540,7 @@ export function savePayrollSetup(ctx: AppContext, input: unknown) {
       applyMapping(ctx, { kind, ...fields });
     }
 
-    const stored = new Map(
-      ctx.db
-        .select()
-        .from(payrollItems)
-        .all()
-        .map((row) => [row.id, row]),
-    );
+    const stored = new Map(payrollPayItems(ctx).map((row) => [row.id, row]));
     // Archive before activating, so swapping one required item for another
     // in the same save is not refused by the required-item cap.
     const items = [...setup.items].sort(
@@ -550,7 +559,7 @@ export function savePayrollSetup(ctx: AppContext, input: unknown) {
       };
       if (!fields.name) return refuse("Name every pay item.");
       if (item.id && same(stored.get(item.id), fields)) continue;
-      applyItem(ctx, { id: item.id, ...fields }, true);
+      applyItem(ctx, { id: item.id, ...fields });
     }
     return { revision: setupRevision(ctx) };
   });
@@ -642,6 +651,7 @@ function statutoryApproval(
   draft: PayrollDraft,
   gross: number,
   issued: ReturnType<typeof issuedPayrollForYear>,
+  enabledItems: ReadonlySet<string>,
 ) {
   const month = draft.periodEnd.slice(0, 7);
   const year = month.slice(0, 4);
@@ -684,32 +694,34 @@ function statutoryApproval(
   const prior = previous?.snapshot?.statutory;
   const zero = () =>
     Object.fromEntries(module.openingFields.map(({ key }) => [key, 0]));
+  const requiresOpening = module.requiresOpening(enabledItems);
   let opening: Record<string, number> = zero();
   let fromMonth = month;
-  if (prior?.month === priorMonth) {
+  let openingComplete = true;
+  if (prior?.month === priorMonth && prior.openingComplete !== false) {
     if (draft.statutory.opening)
       return refuse(
         "Clear opening balances to carry forward the prior automatic payroll.",
       );
-    fromMonth = prior.fromMonth;
     const carried = issued.filter((row) => {
       const statutory = row.snapshot?.statutory;
       return (
-        statutory && statutory.month >= fromMonth && statutory.month < month
+        statutory &&
+        statutory.month >= prior.fromMonth &&
+        statutory.month < month
       );
     });
-    if (carried.length !== Number(month.slice(5)) - Number(fromMonth.slice(5)))
-      return refuse(
-        "A month used for PCB carry-forward was changed. Review the opening balances in manual mode.",
-      );
-    for (const row of carried) {
+    const complete =
+      carried.length ===
+      Number(month.slice(5)) - Number(prior.fromMonth.slice(5));
+    const paid = carried.every((row) => {
       const salary = row.obligations.find(
         (obligation) => obligation.kind === "salary",
       );
-      if (
-        !salary ||
-        salary.outstandingMinor !== 0 ||
-        !row.payments
+      return (
+        salary &&
+        salary.outstandingMinor === 0 &&
+        row.payments
           .filter(
             (payment) =>
               !payment.reversedAt &&
@@ -719,21 +731,32 @@ function statutoryApproval(
             (payment) =>
               payment.date.slice(0, 7) === row.snapshot!.statutory!.month,
           )
-      )
-        return refuse(
-          "Prior automatic wages must be fully paid in their own pay months before PCB can carry forward.",
-        );
+      );
+    });
+    if (requiresOpening && !complete)
+      return refuse(
+        "A month used for PCB carry-forward was changed. Review the opening balances in manual mode.",
+      );
+    if (requiresOpening && !paid)
+      return refuse(
+        "Prior automatic wages must be fully paid in their own pay months before PCB can carry forward.",
+      );
+    openingComplete = complete && paid;
+    if (openingComplete) {
+      fromMonth = prior.fromMonth;
+      opening = { ...zero(), ...prior.yearToDate };
     }
-    opening = { ...zero(), ...prior.yearToDate };
   } else if (!month.endsWith("-01")) {
-    if (!draft.statutory.opening)
+    const amounts = draft.statutory.opening;
+    if (requiresOpening && !amounts)
       return refuse(
         "Enter PCB opening balances for earlier months of this tax year, or issue the preceding month in Akaun.",
       );
-    const amounts = draft.statutory.opening;
-    opening = Object.fromEntries(
-      module.openingFields.map(({ key }) => [key, minor(amounts[key] ?? "")]),
-    );
+    openingComplete = !!amounts;
+    if (amounts)
+      opening = Object.fromEntries(
+        module.openingFields.map(({ key }) => [key, minor(amounts[key] ?? "")]),
+      );
   } else if (draft.statutory.opening) {
     return refuse(
       "January starts with zero year-to-date amounts. Clear the PCB opening balances.",
@@ -742,7 +765,10 @@ function statutoryApproval(
 
   let amounts: Record<string, number>;
   try {
-    amounts = module.calculate(month, gross, opening);
+    const calculated = module.calculate(month, gross, opening, enabledItems);
+    amounts = Object.fromEntries(
+      Object.entries(calculated).filter(([itemId]) => enabledItems.has(itemId)),
+    );
   } catch (error) {
     return refuse(
       error instanceof Error
@@ -750,10 +776,10 @@ function statutoryApproval(
         : `${country} payroll amounts could not be calculated.`,
     );
   }
-  const lines: PayrollLine[] = module.payItems.map(({ id }) => ({
+  const lines: PayrollLine[] = Object.entries(amounts).map(([id, amount]) => ({
     itemId: id,
     assessment: "amount",
-    amount: formatMinor(amounts[id]),
+    amount: formatMinor(amount),
     reason: module.ruleVersion,
   }));
   return {
@@ -762,6 +788,7 @@ function statutoryApproval(
       rules: module.ruleVersion,
       month,
       fromMonth,
+      openingComplete,
       yearToDate: Object.fromEntries(
         Object.entries(module.yearToDate(opening, gross, amounts)).map(
           ([key, amount]) => [key, safe(amount)],
@@ -811,20 +838,20 @@ function approval(ctx: AppContext, documentId: number) {
   let grossMinor = minor(draft.gross);
   let withheld = 0;
   let employerContributions = 0;
-  const definitions = ctx.db
-    .select()
-    .from(payrollItems)
-    .where(eq(payrollItems.active, true))
-    .orderBy(payrollItems.id)
-    .all();
   const module = statutoryModuleFor(getCompanyCountry(ctx.db));
+  const definitions = payrollPayItems(ctx, module).filter(
+    (item) => item.active,
+  );
+  const enabledItems = module
+    ? activeStatutoryItems(module, definitions)
+    : new Set<string>();
   if (draft.statutory && !module)
     return refuse(
       "Automatic statutory payroll follows the business country. Choose a country with statutory rules in Settings → General, or use manual amounts.",
     );
-  if (draft.statutory && module && !hasStatutoryItems(module, definitions))
+  if (draft.statutory && !enabledItems.size)
     return refuse(
-      `Turn on “Calculate ${module.label}” in Payroll settings and keep all of its items active.`,
+      "Enable at least one statutory pay item in Payroll settings, or use manual amounts.",
     );
   const month = draft.periodEnd.slice(0, 7);
   const issued = module?.coversMonth(month)
@@ -841,7 +868,7 @@ function approval(ctx: AppContext, documentId: number) {
     );
   const automatic =
     draft.statutory && module
-      ? statutoryApproval(ctx, module, draft, grossMinor, issued)
+      ? statutoryApproval(ctx, module, draft, grossMinor, issued, enabledItems)
       : undefined;
   const effectiveLines = [...draft.items, ...(automatic?.lines ?? [])];
   const lines = new Map(effectiveLines.map((line) => [line.itemId, line]));

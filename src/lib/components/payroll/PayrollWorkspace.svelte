@@ -10,7 +10,7 @@
     type PayrollLine,
   } from "$lib/payroll.js";
   import {
-    hasStatutoryItems,
+    activeStatutoryItems,
     isStatutoryItemOf,
     statutoryModuleFor,
   } from "$lib/payroll/statutory.js";
@@ -46,11 +46,12 @@
   const money = formatMinorAmount;
   const today = localToday();
   // The business country's statutory rules (Settings → General), when Akaun
-  // has them; automatic mode also needs all of the module's items active.
+  // has them; automatic mode calculates the enabled items.
   const rules = $derived(statutoryModuleFor(data.statutory?.country));
-  const statutoryAvailable = $derived(
-    !!rules && hasStatutoryItems(rules, data.items),
+  const enabledStatutory = $derived(
+    rules ? activeStatutoryItems(rules, data.items) : new Set<string>(),
   );
+  const statutoryAvailable = $derived(enabledStatutory.size > 0);
   function blank(): PayrollDraft {
     const auto = statutoryAvailable && !!rules?.coversMonth(today);
     return {
@@ -1064,8 +1065,8 @@
                           Automatic rules are available for {rules.coverage}
                           with {rules.label} turned on in Payroll settings.
                         {:else}
-                          The business country has no automatic statutory
-                          rules. Use manual amounts.
+                          The business country has no automatic statutory rules.
+                          Use manual amounts.
                         {/if}
                       </p>{/if}
                   </div>
@@ -1079,7 +1080,7 @@
                       <span>{rules.eligibility}</span>
                     </label>
                     <p class="field-hint">{rules.eligibilityHint}</p>
-                    {#if draft.periodEnd.slice(5, 7) !== "01" || draft.statutory.opening}
+                    {#if (rules.requiresOpening(enabledStatutory) && draft.periodEnd.slice(5, 7) !== "01") || draft.statutory.opening}
                       <label class="flex items-start gap-2 field">
                         <input
                           class="payroll-check"
@@ -1133,7 +1134,7 @@
                       {/if}
                     {/if}
                     <p class="field-hint">
-                      {rules.label} amounts appear in the approval review.
+                      Enabled statutory amounts appear in the approval review.
                     </p>
                   {/if}
                 </div>

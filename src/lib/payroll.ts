@@ -82,6 +82,8 @@ export type PayrollSnapshot = {
     rules: string;
     month: string;
     fromMonth: string;
+    /** False if year-to-date history was unavailable and withholding was disabled. */
+    openingComplete?: boolean;
     /** Keyed by the module's opening fields. */
     yearToDate: Record<string, number>;
   };

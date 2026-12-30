@@ -44,6 +44,7 @@ export function calculateMalaysiaPayroll(
   month: string,
   gross: number,
   opening: MalaysiaYearToDate,
+  includeEmployeeEpf = true,
 ): Record<StatutoryItemId, number> {
   if (!/^2026-(0[1-9]|1[0-2])$/.test(month))
     throw new Error("The Malaysia automatic rules cover 2026 pay months.");
@@ -79,7 +80,10 @@ export function calculateMalaysiaPayroll(
   const monthsRemaining = 12 - Number(month.slice(5));
   const annualEpfLimit = 400_000;
   const priorEpf = Math.min(opening.epf, annualEpfLimit);
-  const currentEpf = Math.min(epfEmployee, annualEpfLimit - priorEpf);
+  const currentEpf = Math.min(
+    includeEmployeeEpf ? epfEmployee : 0,
+    annualEpfLimit - priorEpf,
+  );
   const futureEpf =
     monthsRemaining === 0
       ? 0

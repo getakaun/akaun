@@ -32,11 +32,13 @@ export type StatutoryPayrollModule = {
   payItems: readonly { id: string; name: string; type: PayItemType }[];
   coversMonth(month: string): boolean;
   openingFields: readonly { key: string; label: string }[];
+  requiresOpening(enabledItems: ReadonlySet<string>): boolean;
   /** Amounts in minor units by pay item id. Throws when the input is outside the rules. */
   calculate(
     month: string,
     grossMinor: number,
     opening: Record<string, number>,
+    enabledItems?: ReadonlySet<string>,
   ): Record<string, number>;
   /** The year-to-date totals after this month, keyed like `openingFields`. */
   yearToDate(
@@ -58,21 +60,27 @@ const malaysia: StatutoryPayrollModule = {
     "Use manual amounts for SKBBK participants, prior-employer income, optional tax claims, zakat, special tax treatment, or additional remuneration.",
   payItems: MALAYSIA_PAY_ITEMS,
   coversMonth: malaysiaPayrollMonth,
+  requiresOpening: (enabledItems) => enabledItems.has("my-pcb"),
   openingFields: [
     { key: "gross", label: "Prior gross pay" },
     { key: "epf", label: "Prior employee EPF" },
     { key: "pcb", label: "Prior PCB" },
   ],
-  calculate: (month, grossMinor, opening) =>
-    calculateMalaysiaPayroll(month, grossMinor, {
-      gross: opening.gross ?? 0,
-      epf: opening.epf ?? 0,
-      pcb: opening.pcb ?? 0,
-    }),
+  calculate: (month, grossMinor, opening, enabledItems) =>
+    calculateMalaysiaPayroll(
+      month,
+      grossMinor,
+      {
+        gross: opening.gross ?? 0,
+        epf: opening.epf ?? 0,
+        pcb: opening.pcb ?? 0,
+      },
+      enabledItems?.has("my-epf-employee") ?? true,
+    ),
   yearToDate: (opening, grossMinor, amounts) => ({
     gross: (opening.gross ?? 0) + grossMinor,
-    epf: (opening.epf ?? 0) + amounts["my-epf-employee"],
-    pcb: (opening.pcb ?? 0) + amounts["my-pcb"],
+    epf: (opening.epf ?? 0) + (amounts["my-epf-employee"] ?? 0),
+    pcb: (opening.pcb ?? 0) + (amounts["my-pcb"] ?? 0),
   }),
 };
 
@@ -101,12 +109,14 @@ export function isStatutoryItemOf(
   return !!module?.payItems.some((item) => item.id === id);
 }
 
-/** Every one of the module's pay items is present and active. */
-export function hasStatutoryItems(
+/** The country's enabled items, used by both the editor and approval. */
+export function activeStatutoryItems(
   module: StatutoryPayrollModule,
   items: { id: string; active: boolean }[],
-): boolean {
-  return module.payItems.every(({ id }) =>
-    items.some((item) => item.id === id && item.active),
+): Set<string> {
+  return new Set(
+    items
+      .filter((item) => item.active && isStatutoryItemOf(module, item.id))
+      .map((item) => item.id),
   );
 }

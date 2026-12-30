@@ -166,44 +166,14 @@
   const toId = (value: string) =>
     value && value !== "none" ? Number(value) : null;
 
-  // ---- Statutory items ----
-  // The business country (Settings → General) picks the rules. Only its own
-  // items count here: an item left over from another country's rules is an
-  // ordinary pay item on this page.
-  const statutory = $derived(data.statutory);
-  const isStatutoryItem = (id: string | undefined) =>
-    !!id && !!statutory?.payItems.some((item) => item.id === id);
-  const statutoryOn = $derived(
-    !!statutory &&
-      statutory.payItems.every(({ id }) =>
-        draft.items.some((item) => item.id === id && item.active),
-      ),
+  const systemItems = $derived(
+    draft.items.filter((item) => isSystemItem(item.id)),
   );
-
-  function setStatutory(on: boolean) {
-    if (!statutory) return;
-    for (const template of statutory.payItems) {
-      const row = draft.items.find((item) => item.id === template.id);
-      if (row) row.active = on;
-      else if (on) {
-        draft.items.push({
-          id: template.id,
-          tempKey: template.id,
-          name: template.name,
-          type: template.type,
-          expenseAccountId: null,
-          remittanceKey: null,
-          requiredReview: true,
-          active: true,
-        });
-        openItems[template.id] = true;
-      }
-    }
-    // Turning it off before saving takes back the rows it just added.
-    if (!on)
-      draft.items = draft.items.filter(
-        (item) => !(item.tempKey && isStatutoryItem(item.id)),
-      );
+  const customItems = $derived(
+    draft.items.filter((item) => !isSystemItem(item.id)),
+  );
+  function isSystemItem(id: string | undefined) {
+    return !!id && !!statutoryModuleOfItem(id);
   }
 
   // crypto.randomUUID needs a secure context, which a LAN install over plain
@@ -251,33 +221,155 @@
     if (type === "deduction") item.expenseAccountId = null;
     if (type === "earning") item.remittanceKey = null;
   }
-  /** The country whose statutory rules an item belongs to, as a tag. */
-  function itemCountry(id: string | undefined) {
-    const owner = id ? statutoryModuleOfItem(id) : null;
-    return owner ? countryLabel(owner.country) : null;
-  }
   function itemSummary(item: ItemDraft) {
     const group = draft.groups.find((g) => groupKey(g) === item.remittanceKey);
     const needsAccount = item.type !== "deduction" && !item.expenseAccountId;
     const needsGroup = item.type !== "earning" && !group;
     const status = !item.active
-      ? "Archived"
+      ? isSystemItem(item.id)
+        ? "Disabled"
+        : "Archived"
       : needsAccount || needsGroup
         ? "Needs setup"
         : group
           ? groupName(group)
           : null;
-    return [
-      PAY_ITEM_LABELS[item.type],
-      status,
-      itemCountry(item.id),
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    return [PAY_ITEM_LABELS[item.type], status].filter(Boolean).join(" · ");
   }
 
-  const payload = $derived(JSON.stringify({ revision: data.revision, ...draft }));
+  const payload = $derived(
+    JSON.stringify({ revision: data.revision, ...draft }),
+  );
 </script>
+
+{#snippet payItemRows(items: ItemDraft[])}
+  {#if items.length}
+    <div class="set-rows">
+      {#each items as item (itemKey(item))}
+        {@const key = itemKey(item)}
+        {@const system = isSystemItem(item.id)}
+        <Collapsible.Root
+          open={!!openItems[key]}
+          onOpenChange={(next) => (openItems[key] = next)}
+          class="item-row"
+        >
+          <div class="item-head">
+            <Collapsible.Trigger class="item-trigger">
+              <ChevronRight
+                size={14}
+                class={"item-chevron" + (openItems[key] ? " is-open" : "")}
+                aria-hidden="true"
+              />
+              <span class="item-text">
+                <span class="set-row-label"
+                  >{item.name.trim() || "New pay item"}</span
+                >
+                <span class="set-desc">{itemSummary(item)}</span>
+              </span>
+            </Collapsible.Trigger>
+            {#if system}
+              <Switch
+                size="sm"
+                bind:checked={item.active}
+                disabled={saving}
+                aria-label={item.name +
+                  " " +
+                  PAY_ITEM_LABELS[item.type] +
+                  " enabled"}
+              />
+            {:else if item.tempKey}
+              <button
+                type="button"
+                class="row-remove"
+                aria-label={"Remove " + (item.name || "new pay item")}
+                onclick={() => removeItem(item)}><X size={14} /></button
+              >
+            {/if}
+          </div>
+          <Collapsible.Content class="item-body">
+            <div class="item-fields">
+              {#if !system}
+                <div class="field">
+                  <label class="field-label" for={"name-" + key}>Name</label>
+                  <Input
+                    id={"name-" + key}
+                    maxlength={100}
+                    bind:value={item.name}
+                  />
+                </div>
+              {/if}
+              {#if item.tempKey && !item.id}
+                <div class="field">
+                  <label class="field-label" for={"type-" + key}>Type</label>
+                  <PayrollSelect
+                    id={"type-" + key}
+                    label="Type"
+                    options={typeOptions}
+                    placeholder="Choose a type"
+                    value={item.type}
+                    onValueChange={(v) => setType(item, v as PayItemType)}
+                    disabled={saving}
+                  />
+                </div>
+              {/if}
+              {#if item.type !== "deduction"}
+                <div class="field">
+                  <label class="field-label" for={"expense-" + key}
+                    >Expense account</label
+                  >
+                  <PayrollSelect
+                    id={"expense-" + key}
+                    label="Expense account"
+                    options={[later, ...expenses]}
+                    placeholder="Choose later"
+                    value={idValue(item.expenseAccountId, "none")}
+                    onValueChange={(v) => (item.expenseAccountId = toId(v))}
+                    disabled={saving}
+                  />
+                </div>
+              {/if}
+              {#if item.type !== "earning"}
+                <div class="field">
+                  <label class="field-label" for={"group-" + key}
+                    >Remittance group</label
+                  >
+                  <PayrollSelect
+                    id={"group-" + key}
+                    label="Remittance group"
+                    options={groupOptions}
+                    placeholder="Choose later"
+                    value={item.remittanceKey ?? "none"}
+                    onValueChange={(v) =>
+                      (item.remittanceKey = v === "none" ? null : v)}
+                    disabled={saving}
+                  />
+                </div>
+              {/if}
+            </div>
+            {#if !system}<div class="item-switches">
+                <label class="item-switch"
+                  ><Switch
+                    size="sm"
+                    bind:checked={item.requiredReview}
+                    disabled={saving}
+                  /> Review on every draft</label
+                >
+                <label class="item-switch"
+                  ><Switch
+                    size="sm"
+                    bind:checked={item.active}
+                    disabled={saving}
+                  /> Available on drafts</label
+                >
+              </div>{/if}
+          </Collapsible.Content>
+        </Collapsible.Root>
+      {/each}
+    </div>
+  {:else}
+    <p class="set-section-sub">No custom pay items yet.</p>
+  {/if}
+{/snippet}
 
 <svelte:head><title>Payroll settings - Akaun</title></svelte:head>
 
@@ -319,7 +411,9 @@
               toast.success("Payroll settings saved");
             else if (result.type === "failure")
               toast.error(
-                String(result.data?.error ?? "Payroll settings were not saved."),
+                String(
+                  result.data?.error ?? "Payroll settings were not saved.",
+                ),
               );
           } finally {
             saving = false;
@@ -329,290 +423,159 @@
     >
       <input type="hidden" name="setup" value={payload} />
       <div class="set-content">
-      {#if form?.error}<p role="alert" class="form-error">{form.error}</p>{/if}
+        {#if form?.error}<p role="alert" class="form-error">
+            {form.error}
+          </p>{/if}
 
-      <fieldset class="payroll-fields" disabled={saving}>
-        <section class="set-section">
-          <div class="set-section-head">
-            <h2 class="set-section-title">Wage accounts</h2>
-            <p class="set-section-sub">
-              Where pay is expensed, and what is still owed to staff.
-            </p>
-          </div>
-          <div class="set-rows">
-            <div class="set-row">
-              <label class="set-row-label" for="wage-expense"
-                >Wage expense</label
-              ><PayrollSelect
-                id="wage-expense"
-                label="Wage expense"
-                options={expenses}
-                placeholder="Choose an expense account"
-                triggerClass="set-input-right set-input-wide"
-                value={idValue(draft.salary.expenseAccountId)}
-                onValueChange={(v) => (draft.salary.expenseAccountId = toId(v))}
-                disabled={saving}
-              />
+        <fieldset class="payroll-fields" disabled={saving}>
+          <section class="set-section">
+            <div class="set-section-head">
+              <h2 class="set-section-title">Wage accounts</h2>
+              <p class="set-section-sub">
+                Where pay is expensed, and what is still owed to staff.
+              </p>
             </div>
-            <div class="set-row">
-              <label class="set-row-label" for="wage-liability"
-                >Wages payable</label
-              ><PayrollSelect
-                id="wage-liability"
-                label="Wages payable"
-                options={liabilities}
-                placeholder="Choose a liability account"
-                triggerClass="set-input-right set-input-wide"
-                value={idValue(draft.salary.liabilityAccountId)}
-                onValueChange={(v) =>
-                  (draft.salary.liabilityAccountId = toId(v))}
-                disabled={saving}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section class="set-section">
-          <div class="set-section-head">
-            <h2 class="set-section-title">Statutory contributions</h2>
-            <p class="set-section-sub">
-              Contributions and tax worked out for you, following the business
-              country.
-            </p>
-          </div>
-          <div class="set-rows">
-            {#if statutory}
+            <div class="set-rows">
               <div class="set-row">
-                <div>
-                  <label class="set-row-label" for="statutory-switch"
-                    >Calculate {statutory.label}</label
-                  >
-                  <p class="set-desc">
-                    For eligible employees on regular payroll, {statutory.coverage}
-                    only. Adds the {statutory.payItems.length} statutory pay items
-                    below; give each one a remittance group.
-                  </p>
-                </div>
-                <Switch
-                  id="statutory-switch"
-                  checked={statutoryOn}
-                  onCheckedChange={setStatutory}
+                <label class="set-row-label" for="wage-expense"
+                  >Wage expense</label
+                ><PayrollSelect
+                  id="wage-expense"
+                  label="Wage expense"
+                  options={expenses}
+                  placeholder="Choose an expense account"
+                  triggerClass="set-input-right set-input-wide"
+                  value={idValue(draft.salary.expenseAccountId)}
+                  onValueChange={(v) =>
+                    (draft.salary.expenseAccountId = toId(v))}
                   disabled={saving}
                 />
               </div>
-            {:else}
               <div class="set-row">
-                <p class="set-desc">
-                  {#if data.country}
-                    Akaun has no automatic statutory rules for {countryLabel(
-                      data.country,
-                    )} yet. Add contributions as pay items.
-                  {:else}
-                    Choose the business country in General settings to use
-                    statutory contributions.
-                  {/if}
-                </p>
-                {#if data.canSeeSettings}<a
-                    class="country-link"
-                    href={resolve("/(app)/settings?tab=general")}
-                    >{data.country ? "Change" : "Choose"} in General settings</a
-                  >{/if}
+                <label class="set-row-label" for="wage-liability"
+                  >Wages payable</label
+                ><PayrollSelect
+                  id="wage-liability"
+                  label="Wages payable"
+                  options={liabilities}
+                  placeholder="Choose a liability account"
+                  triggerClass="set-input-right set-input-wide"
+                  value={idValue(draft.salary.liabilityAccountId)}
+                  onValueChange={(v) =>
+                    (draft.salary.liabilityAccountId = toId(v))}
+                  disabled={saving}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section class="set-section">
+            <div class="set-section-head">
+              <h2 class="set-section-title">System pay items</h2>
+              <p class="set-section-sub">
+                Items follow the business country in General settings. Switch
+                off individual items that do not apply.
+              </p>
+            </div>
+            {#if data.statutory}
+              {@render payItemRows(systemItems)}
+            {:else}
+              <div class="set-rows">
+                <div class="set-row">
+                  <p class="set-desc">
+                    {#if data.country}
+                      Akaun does not have a statutory payroll catalog for {countryLabel(
+                        data.country,
+                      )} yet.
+                    {:else}
+                      Choose the business country in General settings.
+                    {/if}
+                  </p>
+                  {#if data.canSeeSettings}<a
+                      class="country-link"
+                      href={resolve("/(app)/settings?tab=general")}
+                      >{data.country ? "Change" : "Choose"} in General settings</a
+                    >{/if}
+                </div>
               </div>
             {/if}
-          </div>
-        </section>
+          </section>
 
-        <section class="set-section">
-          <div class="set-section-head">
-            <h2 class="set-section-title">Remittance groups</h2>
-            <p class="set-section-sub">
-              Who receives deductions and contributions, and the account that
-              holds them until paid. Employee and employer shares can share a
-              group.
-            </p>
-          </div>
-          {#if draft.groups.length}
-            <div class="set-rows">
-              <div class="group-row group-head" aria-hidden="true">
-                <span>Name</span><span>Recipient</span><span
-                  >Liability account</span
-                ><span></span>
-              </div>
-              {#each draft.groups as group (groupKey(group))}
-                <div class="group-row">
-                  <Input
-                    aria-label="Group name"
-                    placeholder="Group name"
-                    maxlength={100}
-                    bind:value={group.label}
-                  />
-                  <PayrollSelect
-                    label={"Recipient for " + groupName(group)}
-                    options={contacts}
-                    placeholder="Choose recipient"
-                    value={idValue(group.payeeContactId)}
-                    onValueChange={(v) => (group.payeeContactId = toId(v))}
-                    disabled={saving}
-                  />
-                  <PayrollSelect
-                    label={"Liability account for " + groupName(group)}
-                    options={liabilities}
-                    placeholder="Choose account"
-                    value={idValue(group.liabilityAccountId)}
-                    onValueChange={(v) => (group.liabilityAccountId = toId(v))}
-                    disabled={saving}
-                  />
-                  {#if group.tempKey}
-                    <button
-                      type="button"
-                      class="row-remove"
-                      aria-label={"Remove " + groupName(group)}
-                      onclick={() => removeGroup(group)}><X size={14} /></button
-                    >
-                  {:else}<span></span>{/if}
-                </div>
-              {/each}
+          <section class="set-section">
+            <div class="set-section-head">
+              <h2 class="set-section-title">Remittance groups</h2>
+              <p class="set-section-sub">
+                Who receives deductions and contributions, and the account that
+                holds them until paid. Employee and employer shares can share a
+                group.
+              </p>
             </div>
-          {:else}
-            <p class="set-section-sub">No remittance groups yet.</p>
-          {/if}
-          <button type="button" class="list-add" onclick={addGroup}
-            ><Plus size={14} /> Add group</button
-          >
-        </section>
-
-        <section class="set-section">
-          <div class="set-section-head">
-            <h2 class="set-section-title">Pay items</h2>
-            <p class="set-section-sub">What can appear on a payslip.</p>
-          </div>
-          {#if draft.items.length}
-            <div class="set-rows">
-              {#each draft.items as item (itemKey(item))}
-                {@const key = itemKey(item)}
-                <Collapsible.Root
-                  open={!!openItems[key]}
-                  onOpenChange={(next) => (openItems[key] = next)}
-                  class="item-row"
-                >
-                  <div class="item-head">
-                    <Collapsible.Trigger class="item-trigger">
-                      <ChevronRight
-                        size={14}
-                        class={"item-chevron" +
-                          (openItems[key] ? " is-open" : "")}
-                        aria-hidden="true"
-                      />
-                      <span class="item-text">
-                        <span class="set-row-label"
-                          >{item.name.trim() || "New pay item"}</span
-                        >
-                        <span class="set-desc">{itemSummary(item)}</span>
-                      </span>
-                    </Collapsible.Trigger>
-                    {#if item.tempKey}
+            {#if draft.groups.length}
+              <div class="set-rows">
+                <div class="group-row group-head" aria-hidden="true">
+                  <span>Name</span><span>Recipient</span><span
+                    >Liability account</span
+                  ><span></span>
+                </div>
+                {#each draft.groups as group (groupKey(group))}
+                  <div class="group-row">
+                    <Input
+                      aria-label="Group name"
+                      placeholder="Group name"
+                      maxlength={100}
+                      bind:value={group.label}
+                    />
+                    <PayrollSelect
+                      label={"Recipient for " + groupName(group)}
+                      options={contacts}
+                      placeholder="Choose recipient"
+                      value={idValue(group.payeeContactId)}
+                      onValueChange={(v) => (group.payeeContactId = toId(v))}
+                      disabled={saving}
+                    />
+                    <PayrollSelect
+                      label={"Liability account for " + groupName(group)}
+                      options={liabilities}
+                      placeholder="Choose account"
+                      value={idValue(group.liabilityAccountId)}
+                      onValueChange={(v) =>
+                        (group.liabilityAccountId = toId(v))}
+                      disabled={saving}
+                    />
+                    {#if group.tempKey}
                       <button
                         type="button"
                         class="row-remove"
-                        aria-label={"Remove " + (item.name || "new pay item")}
-                        onclick={() => removeItem(item)}
+                        aria-label={"Remove " + groupName(group)}
+                        onclick={() => removeGroup(group)}
                         ><X size={14} /></button
                       >
-                    {/if}
+                    {:else}<span></span>{/if}
                   </div>
-                  <Collapsible.Content class="item-body">
-                    <div class="item-fields">
-                      <div class="field">
-                        <label class="field-label" for={"name-" + key}
-                          >Name</label
-                        >
-                        <Input
-                          id={"name-" + key}
-                          maxlength={100}
-                          bind:value={item.name}
-                        />
-                      </div>
-                      {#if item.tempKey && !item.id}
-                        <div class="field">
-                          <label class="field-label" for={"type-" + key}
-                            >Type</label
-                          >
-                          <PayrollSelect
-                            id={"type-" + key}
-                            label="Type"
-                            options={typeOptions}
-                            placeholder="Choose a type"
-                            value={item.type}
-                            onValueChange={(v) =>
-                              setType(item, v as PayItemType)}
-                            disabled={saving}
-                          />
-                        </div>
-                      {/if}
-                      {#if item.type !== "deduction"}
-                        <div class="field">
-                          <label class="field-label" for={"expense-" + key}
-                            >Expense account</label
-                          >
-                          <PayrollSelect
-                            id={"expense-" + key}
-                            label="Expense account"
-                            options={[later, ...expenses]}
-                            placeholder="Choose later"
-                            value={idValue(item.expenseAccountId, "none")}
-                            onValueChange={(v) =>
-                              (item.expenseAccountId = toId(v))}
-                            disabled={saving}
-                          />
-                        </div>
-                      {/if}
-                      {#if item.type !== "earning"}
-                        <div class="field">
-                          <label class="field-label" for={"group-" + key}
-                            >Remittance group</label
-                          >
-                          <PayrollSelect
-                            id={"group-" + key}
-                            label="Remittance group"
-                            options={groupOptions}
-                            placeholder="Choose later"
-                            value={item.remittanceKey ?? "none"}
-                            onValueChange={(v) =>
-                              (item.remittanceKey = v === "none" ? null : v)}
-                            disabled={saving}
-                          />
-                        </div>
-                      {/if}
-                    </div>
-                    <div class="item-switches">
-                      <label class="item-switch"
-                        ><Switch
-                          size="sm"
-                          bind:checked={item.requiredReview}
-                          disabled={saving}
-                        /> Review on every draft</label
-                      >
-                      <label class="item-switch"
-                        ><Switch
-                          size="sm"
-                          bind:checked={item.active}
-                          disabled={saving}
-                        /> Available on drafts</label
-                      >
-                    </div>
-                  </Collapsible.Content>
-                </Collapsible.Root>
-              {/each}
-            </div>
-          {:else}
-            <p class="set-section-sub">No pay items yet.</p>
-          {/if}
-          <button type="button" class="list-add" onclick={addItem}
-            ><Plus size={14} /> Add pay item</button
-          >
-        </section>
-      </fieldset>
+                {/each}
+              </div>
+            {:else}
+              <p class="set-section-sub">No remittance groups yet.</p>
+            {/if}
+            <button type="button" class="list-add" onclick={addGroup}
+              ><Plus size={14} /> Add group</button
+            >
+          </section>
 
+          <section class="set-section">
+            <div class="set-section-head">
+              <h2 class="set-section-title">Custom pay items</h2>
+              <p class="set-section-sub">
+                Your own earnings, deductions and contributions are available in
+                every country.
+              </p>
+            </div>
+            {@render payItemRows(customItems)}
+            <button type="button" class="list-add" onclick={addItem}
+              ><Plus size={14} /> Add pay item</button
+            >
+          </section>
+        </fieldset>
       </div>
 
       {#if dirty || saving}

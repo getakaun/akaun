@@ -24,9 +24,9 @@ ownership, payment retry identity and private action history.
    increase employer cost. Items marked for review must appear on every draft.
    Enter reviewed amounts manually and explain items with zero amounts or marked
    not applicable. Deductions and contributions can share a group for the same
-   recipient and liability account. The optional Malaysia template adds manual
-   EPF, SOCSO, EIS and PCB items. Choose their accounts and remittance groups before
-   posting amounts.
+   recipient and liability account. Choose the business country in Settings →
+   General. Malaysia shows EPF, SOCSO, EIS and PCB as system pay items. Assign
+   their accounts and remittance groups before posting amounts.
 6. Preview the saved draft, check its employee, dates and exact totals, then approve.
    Approval seals wage particulars and posts cost and liabilities once. It does
    not move bank money. Cross-month periods require an explicit cut-off review.
@@ -48,11 +48,12 @@ retained control accounts, irrespective of the displayed page.
 
 ## Malaysia automatic payroll
 
-Install the Malaysia template in Settings → Payroll and configure its seven pay
-items. A base-wage draft can use the automatic 2026 rules after the preparer
-confirms the employee's eligibility. The server calculates all seven lines in
-the approval review and freezes the rule version and the PCB carry-forward
-totals when issued. The date of the pay period selects the rules.
+Select Malaysia in Settings → General to see its system pay items in Payroll
+settings. Disable individual items that do not apply. Custom pay items stay
+available regardless of country. A base-wage draft can use the automatic 2026
+rules after the preparer confirms eligibility. The server calculates the enabled
+lines in approval review and freezes the rule version and PCB carry-forward
+totals when issued. PCB uses the employee EPF actually included on the payslip.
 
 This profile covers regular base wages for a Malaysian employee aged 18–59 in
 EPF Part A, SOCSO first category, and EIS, with resident PCB Category 1, no

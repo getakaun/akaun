@@ -1320,11 +1320,13 @@ describe("Payroll Lite", () => {
     const text = items
       .flat()
       .map((i) => i.str)
-      .join(" ");
+      .join(" ")
+      .replace(/\s+/g, " ");
     await pdf.destroy();
-    expect(text).toContain("Current payment view: Paid");
-    expect(text).toContain("Wages outstanding: MYR 0.00");
-    expect(text).not.toContain("Current payment view: Part paid");
+    expect(text).toContain("Current wage payment status: Paid");
+    expect(text).toContain("Wages outstanding 0.00");
+    expect(text).toContain("Deductions Amount (MYR) EPF 10.00");
+    expect(text).toContain("Employer contributions Amount (MYR) EPF 10.00");
   }, 20_000);
 
   it("renders frozen issued particulars and a separately derived payment view", async () => {
@@ -1340,12 +1342,57 @@ describe("Payroll Lite", () => {
     const text = items
       .flat()
       .map((i) => i.str)
-      .join(" ");
+      .join(" ")
+      .replace(/\s+/g, " ");
     await pdf.destroy();
     expect(text).toContain("Private Worker");
     expect(text).not.toContain("Changed worker");
-    expect(text).toContain("Current payment view: Unpaid");
-    expect(text).toContain("Net wages: MYR 100.00");
+    expect(text).toContain("Current wage payment status: Unpaid");
+    expect(text).toContain("Base wages 100.00 Gross wages 100.00");
+    expect(text).toContain("Net pay 100.00 MYR");
+  }, 20_000);
+
+  it("repeats table headings and the void stamp on multi-page payslips", async () => {
+    const { document } = approve();
+    const issued = payrollDocument(book.db, document.id)!;
+    const snapshot = issued.snapshot!;
+    const components = Array.from({ length: 80 }, (_, i) => ({
+      itemId: `earning-${i}`,
+      name: `Supplement ${(i + 1).toString().padStart(2, "0")}`,
+      type: "earning" as const,
+      amountMinor: 100,
+      expenseAccountId: null,
+      remittanceKey: null,
+    }));
+    const buffer = await payrollPdf({
+      ...issued,
+      voided: true,
+      snapshot: {
+        ...snapshot,
+        components,
+        grossMinor: 18_000,
+        netMinor: 18_000,
+        employerCostMinor: 18_000,
+      },
+    });
+    const pdf = await getDocumentProxy(new Uint8Array(buffer));
+    const { items } = await extractTextItems(pdf);
+    await pdf.destroy();
+    const pages = items.map((page) =>
+      page
+        .map((item) => item.str)
+        .join(" ")
+        .replace(/\s+/g, " "),
+    );
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages[0]).toContain("Base wages 100.00");
+    expect(pages[1]).toContain("Earnings Amount (MYR)");
+    expect(pages.join(" ")).toContain("Supplement 80 1.00 Gross wages 180.00");
+    expect(pages.join(" ")).toContain("Net pay 180.00 MYR");
+    for (const [index, page] of pages.entries()) {
+      expect(page).toContain(`Page ${index + 1} of ${pages.length}`);
+      expect(page).toMatch(/\bVOID\b/);
+    }
   }, 20_000);
   it("supports manual components and aggregate remittance across documents without duplicating expenses", () => {
     const agency = book.db

@@ -1306,13 +1306,19 @@ describe("Payroll Lite", () => {
     );
     const input = draft();
     addRemittance(input, "epf", "10.00", "10.00");
+    input.items.push({
+      itemId: item("Additional employer pension", "contribution", "epf").id,
+      assessment: "amount",
+      amount: "5.00",
+      reason: "",
+    });
     const { document } = approve(input);
     value(recordPayrollPayment(ctx(), payment(document, "90.00")));
     const paidWages = payrollDocument(book.db, document.id)!;
     expect(paidWages.state).toBe("Part paid");
     expect(
       paidWages.obligations.find((o) => o.kind === "epf")!.outstandingMinor,
-    ).toBe(2000);
+    ).toBe(2500);
     const pdf = await getDocumentProxy(
       new Uint8Array(await payrollPdf(paidWages)),
     );
@@ -1323,10 +1329,21 @@ describe("Payroll Lite", () => {
       .join(" ")
       .replace(/\s+/g, " ");
     await pdf.destroy();
+    const firstPage = items[0];
+    const earnings = firstPage.find((i) => i.str === "Earnings")!;
+    const deductions = firstPage.find((i) => i.str === "Deductions")!;
+    const gross = firstPage.find((i) => i.str === "Gross wages")!;
+    const withheld = firstPage.find((i) => i.str === "Total deductions")!;
+    const net = firstPage.find((i) => i.str === "Net pay")!;
+    expect(earnings.y).toBeCloseTo(deductions.y);
+    expect(earnings.x).toBeLessThan(deductions.x);
+    expect(gross.y).toBeCloseTo(withheld.y);
+    expect(net.y).toBeLessThan(withheld.y);
     expect(text).toContain("Current wage payment status: Paid");
     expect(text).toContain("Wages outstanding 0.00");
-    expect(text).toContain("Deductions Amount (MYR) EPF 10.00");
-    expect(text).toContain("Employer contributions Amount (MYR) EPF 10.00");
+    expect(text).toContain("Employee Employer Total EPF 10.00 15.00 25.00");
+    expect(text).toContain("Additional employer pension 5.00");
+    expect(text).toContain("Total employer cost 115.00");
   }, 20_000);
 
   it("renders frozen issued particulars and a separately derived payment view", async () => {
@@ -1386,7 +1403,7 @@ describe("Payroll Lite", () => {
     );
     expect(pages.length).toBeGreaterThan(1);
     expect(pages[0]).toContain("Base wages 100.00");
-    expect(pages[1]).toContain("Earnings Amount (MYR)");
+    expect(pages[1]).toContain("Earnings Amount (MYR) Deductions Amount (MYR)");
     expect(pages.join(" ")).toContain("Supplement 80 1.00 Gross wages 180.00");
     expect(pages.join(" ")).toContain("Net pay 180.00 MYR");
     for (const [index, page] of pages.entries()) {

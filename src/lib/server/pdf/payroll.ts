@@ -44,10 +44,21 @@ export async function payrollPdfResponse(
 // Match the Classic document template's Letter page, margins and footer.
 const MARGIN = 30;
 const FOOTER = 70;
+const WAGE_COLUMN_GAP = 20;
 const CURRENCY = "MYR";
 const wholeAmount = new Intl.NumberFormat("en-MY");
 
 type AmountRow = [label: string, minor: number];
+type AmountTable = { title: string; rows: AmountRow[]; total: AmountRow };
+type RemittanceRow = {
+  label: string;
+  amounts: [
+    employee: number | null,
+    employer: number | null,
+    total: number | null,
+  ];
+  detail?: boolean;
+};
 
 function amount(minor: number) {
   const [whole, fraction] = formatMinor(minor).split(".");
@@ -100,10 +111,15 @@ export function payrollPdf(
       return true;
     }
 
-    function rule(x: number, top: number, color: string = C.light) {
+    function rule(
+      x: number,
+      top: number,
+      color: string = C.light,
+      end = right,
+    ) {
       pdf
         .moveTo(x, top)
-        .lineTo(right, top)
+        .lineTo(end, top)
         .lineWidth(1)
         .strokeColor(color)
         .stroke();
@@ -239,8 +255,7 @@ export function payrollPdf(
     }
     y += 18;
 
-    const labelWidth = width - amountWidth - 12;
-    function rowHeight(label: string, bold = false) {
+    function rowHeight(label: string, labelWidth: number, bold = false) {
       return (
         pdf
           .font(bold ? fonts.bold : fonts.regular)
@@ -249,51 +264,85 @@ export function payrollPdf(
       );
     }
 
-    function amountRow([label, minor]: AmountRow, bold = false) {
-      const height = rowHeight(label, bold);
+    function amountRow(
+      [label, minor]: AmountRow,
+      x: number,
+      columnWidth: number,
+      bold = false,
+    ) {
       pdf
+        .font(bold ? fonts.bold : fonts.regular)
+        .fontSize(9.5)
         .fillColor(C.dark)
-        .text(cleanText(label), MARGIN, y, { width: labelWidth });
-      pdf.text(amount(minor), right - amountWidth, y, {
+        .text(cleanText(label), x, y, {
+          width: columnWidth - amountWidth - 12,
+        });
+      pdf.text(amount(minor), x + columnWidth - amountWidth, y, {
         width: amountWidth,
         align: "right",
       });
-      y += height;
     }
 
-    function table(title: string, rows: AmountRow[], total: AmountRow) {
+    // The two wage columns share row heights and page breaks, including their totals.
+    function amountTables(tables: AmountTable[], spaceAfter = 0) {
+      const gap = WAGE_COLUMN_GAP;
+      const columnWidth = (width - gap * (tables.length - 1)) / tables.length;
+      const labelWidth = columnWidth - amountWidth - 12;
+      const columns = tables.map((table, index) => ({
+        ...table,
+        x: MARGIN + index * (columnWidth + gap),
+      }));
+      const headerHeight = 20;
       function header() {
-        pdf
-          .font(fonts.bold)
-          .fontSize(9)
-          .fillColor(C.dark)
-          .text(title, MARGIN, y, { width: labelWidth });
-        pdf.fontSize(7.5).text(`Amount (${CURRENCY})`, right - amountWidth, y, {
-          width: amountWidth,
-          align: "right",
-        });
-        rule(MARGIN, y + 13, C.dark);
-        y += 20;
+        for (const { title, x } of columns) {
+          const end = x + columnWidth;
+          pdf.font(fonts.bold).fontSize(9).fillColor(C.dark).text(title, x, y, {
+            width: labelWidth,
+          });
+          pdf.fontSize(7.5).text(`Amount (${CURRENCY})`, end - amountWidth, y, {
+            width: amountWidth,
+            align: "right",
+          });
+          rule(x, y + 13, C.dark, end);
+        }
+        y += headerHeight;
       }
-      const totalHeight = rowHeight(total[0], true) + 7;
+
+      const rowCount = Math.max(...columns.map(({ rows }) => rows.length));
+      const rowHeightAt = (index: number) =>
+        Math.max(
+          ...columns.map(({ rows }) =>
+            rows[index] ? rowHeight(rows[index][0], labelWidth) : 0,
+          ),
+        );
+      const totalsHeight = Math.max(
+        ...columns.map(({ total }) => rowHeight(total[0], labelWidth, true)),
+      );
+      const totalsGap = rowCount ? 7 : 0;
+      const spaceForTotals = totalsHeight + totalsGap + 10 + spaceAfter;
       ensureSpace(
-        20 +
-          (rows.length ? rowHeight(rows[0][0]) : totalHeight) +
-          (rows.length === 1 ? totalHeight : 0),
+        headerHeight + rowHeightAt(0) + (rowCount <= 1 ? spaceForTotals : 0),
       );
       header();
-      for (const [index, row] of rows.entries()) {
-        const height =
-          rowHeight(row[0]) + (index === rows.length - 1 ? totalHeight : 0);
-        if (ensureSpace(height)) header();
-        amountRow(row);
+      for (let index = 0; index < rowCount; index++) {
+        const height = rowHeightAt(index);
+        if (
+          ensureSpace(height + (index === rowCount - 1 ? spaceForTotals : 0))
+        ) {
+          header();
+        }
+        for (const { rows, x } of columns) {
+          if (rows[index]) amountRow(rows[index], x, columnWidth);
+        }
+        y += height;
       }
-      if (rows.length) {
-        rule(MARGIN, y);
-        y += 7;
+      if (totalsGap) {
+        for (const { x } of columns) rule(x, y, C.light, x + columnWidth);
+        y += totalsGap;
       }
-      amountRow(total, true);
-      y += 10;
+      for (const { total, x } of columns)
+        amountRow(total, x, columnWidth, true);
+      y += totalsHeight + 10;
     }
 
     const items = snapshot.components.filter((item) => item.amountMinor !== 0);
@@ -307,18 +356,25 @@ export function payrollPdf(
     const baseWages =
       snapshot.grossMinor -
       earnings.reduce((total, [, minor]) => total + minor, 0);
-    table(
-      "Earnings",
-      [["Base wages", baseWages], ...earnings],
-      ["Gross wages", snapshot.grossMinor],
+    const deductionsMinor = snapshot.grossMinor - snapshot.netMinor;
+    const contributionsMinor = snapshot.employerCostMinor - snapshot.grossMinor;
+    amountTables(
+      [
+        {
+          title: "Earnings",
+          rows: [["Base wages", baseWages], ...earnings],
+          total: ["Gross wages", snapshot.grossMinor],
+        },
+        {
+          title: "Deductions",
+          rows: rowsFor("deduction"),
+          total: ["Total deductions", deductionsMinor],
+        },
+      ],
+      44,
     );
-    table("Deductions", rowsFor("deduction"), [
-      "Total deductions",
-      snapshot.grossMinor - snapshot.netMinor,
-    ]);
 
-    ensureSpace(44);
-    const totalX = MARGIN + width / 2;
+    const totalX = MARGIN + (width + WAGE_COLUMN_GAP) / 2;
     rule(totalX, y, C.dark);
     y += 8;
     pdf
@@ -332,14 +388,132 @@ export function payrollPdf(
     });
     y = pdf.y + 16;
 
-    const contributions = rowsFor("contribution");
-    table("Employer contributions", contributions, [
-      "Total employer contributions",
-      snapshot.employerCostMinor - snapshot.grossMinor,
-    ]);
-    ensureSpace(18);
-    amountRow(["Total employer cost", snapshot.employerCostMinor], true);
-    y += 12;
+    // The issued groups work for both statutory and custom items, even if
+    // their setup is renamed or remapped after the payslip is approved.
+    const remittanceRows = snapshot.mappings.flatMap(
+      ({ kind, label }): RemittanceRow[] => {
+        const group = items.filter((item) => item.remittanceKey === kind);
+        if (!group.length) return [];
+        const employee = group.reduce(
+          (total, item) =>
+            total + (item.type === "deduction" ? item.amountMinor : 0),
+          0,
+        );
+        const employer = group.filter((item) => item.type === "contribution");
+        const employerTotal = employer.reduce(
+          (total, item) => total + item.amountMinor,
+          0,
+        );
+        const singleItem = employer.length === 1 ? employer[0].name : null;
+        const rows: RemittanceRow[] = [
+          {
+            label:
+              singleItem && singleItem !== label
+                ? `${label} (${singleItem})`
+                : label,
+            amounts: [employee, employerTotal, employee + employerTotal],
+          },
+        ];
+        if (employer.length > 1) {
+          rows.push(
+            ...employer.map(
+              ({ name, amountMinor }): RemittanceRow => ({
+                label: name,
+                amounts: [null, amountMinor, null],
+                detail: true,
+              }),
+            ),
+          );
+        }
+        return rows;
+      },
+    );
+    const employerCost: AmountRow = [
+      "Total employer cost",
+      snapshot.employerCostMinor,
+    ];
+    const employerCostHeight =
+      rowHeight(employerCost[0], width - amountWidth - 12, true) + 12;
+    if (remittanceRows.length) {
+      const headers = ["Employee", "Employer", "Total"];
+      const labelWidth = width - headers.length * amountWidth - 12;
+      const amountX = (index: number) =>
+        right - (headers.length - index) * amountWidth;
+      const total: RemittanceRow = {
+        label: "Total deductions and contributions",
+        amounts: [
+          deductionsMinor,
+          contributionsMinor,
+          deductionsMinor + contributionsMinor,
+        ],
+      };
+      function remittanceHeader() {
+        pdf
+          .font(fonts.bold)
+          .fontSize(9)
+          .fillColor(C.dark)
+          .text(
+            `Deductions and contributions this period (${CURRENCY})`,
+            MARGIN,
+            y,
+            { width },
+          );
+        y = pdf.y + 4;
+        pdf.fontSize(7.5);
+        headers.forEach((label, index) =>
+          pdf.text(label, amountX(index), y, {
+            width: amountWidth,
+            align: "right",
+          }),
+        );
+        rule(MARGIN, y + 12, C.dark);
+        y += 18;
+      }
+      function remittanceRow(
+        { label, amounts, detail }: RemittanceRow,
+        bold = false,
+      ) {
+        const indent = detail ? 10 : 0;
+        pdf
+          .font(bold ? fonts.bold : fonts.regular)
+          .fontSize(9.5)
+          .fillColor(detail ? C.subtle : C.dark)
+          .text(cleanText(label), MARGIN + indent, y, {
+            width: labelWidth - indent,
+          });
+        const rowBottom = pdf.y;
+        amounts.forEach((minor, index) => {
+          if (minor !== null) {
+            pdf.text(amount(minor), amountX(index), y, {
+              width: amountWidth,
+              align: "right",
+            });
+          }
+        });
+        y = rowBottom + 4;
+      }
+      const closingHeight =
+        7 + rowHeight(total.label, labelWidth, true) + 10 + employerCostHeight;
+      ensureSpace(
+        36 +
+          rowHeight(remittanceRows[0].label, labelWidth) +
+          (remittanceRows.length === 1 ? closingHeight : 0),
+      );
+      remittanceHeader();
+      for (const [index, row] of remittanceRows.entries()) {
+        const height = rowHeight(row.label, labelWidth - (row.detail ? 10 : 0));
+        const after = index === remittanceRows.length - 1 ? closingHeight : 0;
+        if (ensureSpace(height + after)) remittanceHeader();
+        remittanceRow(row);
+      }
+      rule(MARGIN, y);
+      y += 7;
+      remittanceRow(total, true);
+      y += 10;
+    }
+    ensureSpace(employerCostHeight);
+    amountRow(employerCost, MARGIN, width, true);
+    y += employerCostHeight;
 
     if (draft.particulars) {
       ensureSpace(35);
@@ -377,9 +551,12 @@ export function payrollPdf(
         width,
       });
     y = pdf.y + 5;
-    table("Recorded wage payments", wagePayments, [
-      "Wages outstanding",
-      salary?.outstandingMinor ?? 0,
+    amountTables([
+      {
+        title: "Recorded wage payments",
+        rows: wagePayments,
+        total: ["Wages outstanding", salary?.outstandingMinor ?? 0],
+      },
     ]);
 
     const { start, count } = pdf.bufferedPageRange();

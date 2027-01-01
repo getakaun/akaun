@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack, tick } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { resolve } from "$app/paths";
   import { enhance } from "$app/forms";
   import { invalidateAll, goto, replaceState } from "$app/navigation";
@@ -38,26 +38,19 @@
   import "$lib/components/reports/reports.css";
   import { formatDate, formatMinorAmount } from "$lib/format.js";
   import type {
+    PayrollDraftSummary,
     PayrollPageData as PageData,
     PayrollFormData as ActionData,
   } from "$lib/server/payroll-pages.js";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
   const money = formatMinorAmount;
-  const itemList = new Intl.ListFormat("en-MY");
   const today = localToday();
   // The business country's statutory rules (Settings → General), when Akaun
   // has them; automatic mode calculates the enabled items.
   const rules = $derived(statutoryModuleFor(data.statutory?.country));
   const enabledStatutory = $derived(
     rules ? activeStatutoryItems(rules, data.items) : new Set<string>(),
-  );
-  const automaticEmployerItems = $derived(
-    rules?.payItems
-      .filter(
-        (item) => item.type === "contribution" && enabledStatutory.has(item.id),
-      )
-      .map((item) => item.name) ?? [],
   );
   const statutoryAvailable = $derived(enabledStatutory.size > 0);
   function blank(): PayrollDraft {
@@ -169,8 +162,7 @@
     untrack(() => data.mode === "create" || !!data.editorDocument),
   );
   let refreshOpen = $state(false);
-  let reviewPanel = $state<HTMLElement>();
-  let reviewing = $state(false);
+  let confirming = $state(false);
   const externalUpdate = $derived(
     !!(draftMode && editingId && selected?.version !== expectedVersion),
   );
@@ -327,8 +319,87 @@
           o.payeeContactId === payeeContactId && !!paymentAmounts[o.id]?.trim(),
       ),
   );
-  const review = $derived(
-    form?.preview?.version === expectedVersion ? form?.preview : null,
+  const approvalPreview = $derived(
+    !dirty && !externalUpdate ? data.approvalPreview : undefined,
+  );
+  let calculationRefresh = $state(0);
+  const calculationRequest = $derived(
+    draftMode &&
+      !externalUpdate &&
+      !approvalPreview &&
+      data.permissions.draft &&
+      draft.workerId &&
+      draft.gross.trim()
+      ? { body: JSON.stringify(draft), refresh: calculationRefresh }
+      : null,
+  );
+  let calculation = $state.raw<{
+    request: NonNullable<typeof calculationRequest>;
+    summary?: PayrollDraftSummary;
+    error?: string;
+    retryable?: boolean;
+  } | null>(null);
+  $effect(() => {
+    const request = calculationRequest;
+    if (!request) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(resolve("/api/payroll/preview"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: request.body,
+          signal: controller.signal,
+        });
+        if (response.status >= 500)
+          throw new Error("Payroll preview unavailable");
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        calculation = response.ok
+          ? { request, summary: result as PayrollDraftSummary }
+          : {
+              request,
+              error: result.error ?? "Payroll could not be calculated.",
+            };
+      } catch {
+        if (controller.signal.aborted) return;
+        calculation = {
+          request,
+          error: "Payroll totals could not be loaded.",
+          retryable: true,
+        };
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
+  const currentCalculation = $derived(
+    calculation?.request === calculationRequest ? calculation : null,
+  );
+  const summary = $derived(
+    approvalPreview?.ok
+      ? approvalPreview.value.snapshot
+      : currentCalculation?.summary,
+  );
+  const calculationError = $derived(
+    approvalPreview && !approvalPreview.ok
+      ? approvalPreview.reason
+      : currentCalculation?.error,
+  );
+  const summaryTotals = $derived(
+    summary
+      ? {
+          gross: summary.grossMinor,
+          deductions: summary.grossMinor - summary.netMinor,
+          net: summary.netMinor,
+          contributions: summary.employerCostMinor - summary.grossMinor,
+          cost: summary.employerCostMinor,
+        }
+      : !draft.statutory && draft.gross.trim()
+        ? draftTotals
+        : null,
   );
   const errorMessage = $derived(form && "error" in form ? form.error : null);
   function edit(document: PageData["documents"][number], replace = false) {
@@ -342,6 +413,7 @@
     operationKey = crypto.randomUUID();
     const source = new EventSource(resolve("/api/payroll/stream"));
     source.onmessage = () => {
+      calculationRefresh += 1;
       void invalidateAll();
     };
     return () => source.close();
@@ -367,40 +439,163 @@
         onclick={() => (refreshOpen = true)}>Load latest</button
       >
     </div>{/if}{/snippet}
-{#snippet payrollRail()}
-  {#if selected && !selected.accrualRecordId}<section class="detail-card">
-      <div class="detail-card-head">
-        <h2 class="detail-card-title">Approval</h2>
-      </div>
-      <p class="card-empty">
-        Save any changes before reviewing the wage statement. Approval freezes
-        its particulars and records the liability.
-      </p>
-      {#if data.permissions.approve}<form
-          method="POST"
-          action="?/preview"
-          use:enhance={() => {
-            reviewing = true;
-            return async ({ result, update }) => {
-              await update();
-              reviewing = false;
-              if (result.type === "success") {
-                await tick();
-                reviewPanel?.focus({ preventScroll: true });
-                reviewPanel?.scrollIntoView({ block: "start" });
-              }
-            };
-          }}
-        >
-          <input type="hidden" name="documentId" value={selected.id} /><button
-            class="btn-primary"
-            type="submit"
-            disabled={dirty || saving || externalUpdate || reviewing}
-            >{reviewing ? "Preparing review…" : "Review approval"}
-            <ArrowRight size={14} /></button
-          >
-        </form>{/if}
+{#snippet documentActivity()}
+  {#if selected}
+    <section class="detail-card">
+      <h2 class="detail-card-title">Document activity</h2>
+      {#each selected.history as h (h.id)}<p class="mt-1 text-sm">
+          {h.createdAt} · {h.action}{h.reason ? ` · ${h.reason}` : ""}
+        </p>{/each}
     </section>{/if}
+{/snippet}
+{#snippet draftRail()}
+  <section
+    class="detail-card payroll-summary"
+    aria-labelledby="payroll-summary-title"
+  >
+    <div class="detail-card-head">
+      <h2 class="detail-card-title" id="payroll-summary-title">
+        Payroll summary
+      </h2>
+    </div>
+    {#if summaryTotals}
+      <dl class="payroll-totals">
+        <div>
+          <dt>Gross pay</dt>
+          <dd>MYR {money(summaryTotals.gross)}</dd>
+        </div>
+        <div>
+          <dt>Deductions</dt>
+          <dd>MYR {money(summaryTotals.deductions)}</dd>
+        </div>
+        <div class="payroll-net">
+          <dt>Net pay</dt>
+          <dd>MYR {money(summaryTotals.net)}</dd>
+        </div>
+        <div>
+          <dt>Employer contributions</dt>
+          <dd>MYR {money(summaryTotals.contributions)}</dd>
+        </div>
+        <div>
+          <dt>Employer cost</dt>
+          <dd>MYR {money(summaryTotals.cost)}</dd>
+        </div>
+      </dl>
+    {/if}
+    {#if externalUpdate}
+      <p class="field-hint">Load the latest draft to refresh payroll totals.</p>
+    {:else if calculationError}
+      <p class="field-hint" role="status">{calculationError}</p>
+      {#if currentCalculation?.retryable}<button
+          type="button"
+          class="btn-outline btn-sm"
+          onclick={() => (calculationRefresh += 1)}>Retry calculation</button
+        >{/if}
+    {:else if calculationRequest && !currentCalculation}
+      <p class="field-hint" role="status">Calculating payroll…</p>
+    {:else if !summaryTotals}
+      <p class="field-hint">
+        Choose an employee and enter base wages to calculate payroll.
+      </p>
+    {/if}
+    {#if summary?.statutory}
+      {@const calculatedRules = rules?.rulesForMonth(summary.statutory.month)}
+      <table class="payroll-calculated-items">
+        <caption
+          >{calculatedRules?.version === summary.statutory.rules
+            ? calculatedRules.name
+            : summary.statutory.rules} calculation</caption
+        >
+        <thead
+          ><tr
+            ><th scope="col">Pay item</th><th scope="col">Amount (MYR)</th></tr
+          ></thead
+        >
+        <tbody>
+          {#each summary.components as item (item.itemId)}
+            <tr>
+              <td
+                >{item.name}
+                <div class="field-hint">{PAY_ITEM_LABELS[item.type]}</div></td
+              >
+              <td>{money(item.amountMinor)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+    {#if summary?.mappings.length}
+      <details class="payroll-mappings">
+        <summary>Accounts and recipients</summary>
+        <dl>
+          {#each summary.mappings as mapping (mapping.kind)}
+            <dt>{mapping.label || mapping.kind}</dt>
+            <dd>
+              {mapping.accountName} · {mapping.payeeName ??
+                data.workers.find((worker) => worker.id === draft.workerId)
+                  ?.name ??
+                "Employee"}
+            </dd>
+          {/each}
+        </dl>
+      </details>
+    {/if}
+    {#if approvalPreview?.ok && approvalPreview.value.version === expectedVersion && editingId}
+      <form
+        method="POST"
+        action="?/approve"
+        class="payroll-confirm"
+        use:enhance={() => {
+          confirming = true;
+          return async ({ result, update }) => {
+            try {
+              await update();
+              if (result.type === "failure") await invalidateAll();
+            } finally {
+              confirming = false;
+            }
+          };
+        }}
+      >
+        <input type="hidden" name="documentId" value={editingId} />
+        <input
+          type="hidden"
+          name="expectedVersion"
+          value={approvalPreview.value.version}
+        />
+        <input
+          type="hidden"
+          name="fingerprint"
+          value={approvalPreview.value.fingerprint}
+        />
+        <p class="field-hint" id="payroll-confirm-description">
+          {summary?.statutory
+            ? "By confirming, you verify that this payroll qualifies for automatic calculation and post it to the ledger."
+            : "Confirming posts this payroll to the ledger."}
+        </p>
+        <button
+          type="submit"
+          name="reviewed"
+          value="on"
+          class="btn-primary"
+          aria-describedby="payroll-confirm-description"
+          disabled={saving || confirming}
+        >
+          {confirming ? "Confirming…" : "Confirm payroll"}
+        </button>
+      </form>
+    {:else if data.permissions.approve && (!editingId || dirty) && !externalUpdate}
+      <p class="field-hint">Save the draft to confirm payroll.</p>
+    {/if}
+    {#if data.permissions.settings}
+      <a class="payroll-link" href={resolve("/(app)/settings/payroll")}
+        >Payroll settings <ArrowRight size={13} /></a
+      >
+    {/if}
+  </section>
+  {@render documentActivity()}
+{/snippet}
+{#snippet payrollRail()}
   {#if selected?.snapshot && !selected.voided}<section class="detail-card">
       <div class="detail-card-head">
         <h2 class="detail-card-title">Payment overview</h2>
@@ -419,33 +614,19 @@
     </section>{/if}
   <section class="detail-card">
     <div class="detail-card-head">
-      <h2 class="detail-card-title">
-        {draftMode ? "Before you approve" : "Payroll record"}
-      </h2>
+      <h2 class="detail-card-title">Payroll record</h2>
     </div>
     <div class="payroll-note compact">
       <ShieldCheck size={18} />
       <p>
-        {draftMode
-          ? "Review the calculated amounts or enter reviewed amounts for manual payroll."
-          : "Issued wage particulars are frozen. The payment view updates as completed transfers are recorded."}
+        Issued wage particulars are frozen. The payment view updates as
+        completed transfers are recorded.
       </p>
     </div>
-    {#if data.permissions.settings && draftMode}<a
-        class="payroll-link"
-        href={resolve("/(app)/settings/payroll")}
-        >Payroll settings <ArrowRight size={13} /></a
-      >{/if}
   </section>
-  {#if selected}
-    <section class="detail-card">
-      <h2 class="detail-card-title">Document activity</h2>
-      {#each selected.history as h (h.id)}<p class="mt-1 text-sm">
-          {h.createdAt} · {h.action}{h.reason ? ` · ${h.reason}` : ""}
-        </p>{/each}
-    </section>{/if}
+  {@render documentActivity()}
 {/snippet}
-<div class="payroll-workspace" class:create-payroll={data.mode === "create"}>
+<div class="payroll-workspace" class:editing-payroll={draftMode}>
   {#if data.mode === "list"}
     <div class="screen">
       <header class="topbar">
@@ -881,7 +1062,7 @@
     </div>
   {:else}
     <DetailPage
-      rail={data.mode === "create" ? undefined : payrollRail}
+      rail={draftMode ? draftRail : payrollRail}
       backHref={resolve("/payroll")}
       backLabel="Payroll"
       {dirty}
@@ -889,6 +1070,7 @@
       {saving}
       saveLabel="Save draft"
       saveDisabled={externalUpdate ||
+        confirming ||
         !data.permissions.draft ||
         !draft.workerId ||
         !draft.gross.trim()}
@@ -915,7 +1097,7 @@
         </div>
         <p class="page-sub payroll-subtitle">
           {draftMode
-            ? "Save a draft, then review and approve it as a separate step."
+            ? "Check the payroll summary, save the draft, then confirm."
             : `${formatDate(selected!.periodStart)} – ${formatDate(selected!.periodEnd)}`}
         </p>{/snippet}
       {#snippet actions()}{#if selected?.snapshot}<a
@@ -956,7 +1138,7 @@
                 </p>
               </div>{/if}
             <fieldset
-              disabled={!data.permissions.draft || saving}
+              disabled={!data.permissions.draft || saving || confirming}
               class="payroll-fields"
             >
               <input
@@ -979,7 +1161,7 @@
                     label="Employee"
                     placeholder="Choose employee"
                     value={draft.workerId ? String(draft.workerId) : ""}
-                    disabled={!data.permissions.draft || saving}
+                    disabled={!data.permissions.draft || saving || confirming}
                     options={data.workers.map((worker) => ({
                       value: String(worker.id),
                       label: worker.name,
@@ -1053,7 +1235,7 @@
                       label="Statutory calculation"
                       placeholder="Choose calculation mode"
                       value={draft.statutory ? "auto" : "manual"}
-                      disabled={!data.permissions.draft || saving}
+                      disabled={!data.permissions.draft || saving || confirming}
                       options={[
                         ...(autoAllowedForMonth || draft.statutory
                           ? [
@@ -1138,15 +1320,6 @@
                         </p>
                       {/if}
                     {/if}
-                    <p class="field-hint">
-                      Save the draft, then select <strong
-                        >Review approval</strong
-                      >
-                      to see the calculated amounts{#if automaticEmployerItems.length},
-                        including employer contributions for {itemList.format(
-                          automaticEmployerItems,
-                        )}{/if}.
-                    </p>
                   {/if}
                 </div>
               {/if}
@@ -1160,7 +1333,9 @@
                         placeholder="Add pay item…"
                         triggerClass="add-item"
                         resetAfterPick
-                        disabled={!data.permissions.draft || saving}
+                        disabled={!data.permissions.draft ||
+                          saving ||
+                          confirming}
                         options={addableItems.map((item) => ({
                           value: item.id,
                           label: item.name + " · " + PAY_ITEM_LABELS[item.type],
@@ -1243,151 +1418,8 @@
                     >{/if}
                 </div>
               {/if}
-              {#if !draft.statutory}<dl class="draft-totals">
-                  <div>
-                    <dt>Gross pay</dt>
-                    <dd>MYR {money(draftTotals.gross)}</dd>
-                  </div>
-                  <div>
-                    <dt>Deductions</dt>
-                    <dd>MYR {money(draftTotals.deductions)}</dd>
-                  </div>
-                  <div>
-                    <dt>Net pay</dt>
-                    <dd>MYR {money(draftTotals.net)}</dd>
-                  </div>
-                  <div>
-                    <dt>Employer contributions</dt>
-                    <dd>MYR {money(draftTotals.contributions)}</dd>
-                  </div>
-                  <div>
-                    <dt>Employer cost</dt>
-                    <dd>MYR {money(draftTotals.cost)}</dd>
-                  </div>
-                </dl>{/if}
             </fieldset>
           </form>{/if}
-        {#if review && form && "documentId" in form}
-          <section
-            class="detail-card approval-review"
-            bind:this={reviewPanel}
-            tabindex="-1"
-            aria-label="Approval review"
-          >
-            <h2 class="section-heading">Review payroll approval</h2>
-            {#if review.snapshot.statutory}
-              {@const reviewedRules = rules?.rulesForMonth(
-                review.snapshot.statutory.month,
-              )}
-              <p class="field-hint">
-                Calculated using the {reviewedRules?.version ===
-                review.snapshot.statutory.rules
-                  ? reviewedRules.name
-                  : review.snapshot.statutory.rules} rules for {review.snapshot
-                  .statutory.month}.
-              </p>
-              {#if rules}<p class="field-hint" id="approval-eligibility">
-                  {rules.eligibility}
-                  {rules.eligibilityHint}
-                </p>{/if}
-            {/if}
-            <p class="mt-2">
-              {review.snapshot.worker.name} · {review.snapshot.draft
-                .periodStart} to {review.snapshot.draft.periodEnd}
-            </p>
-            <p>Accounting date: {review.snapshot.draft.accountingDate}</p>
-            <dl class="my-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div>
-                <dt>Gross wages</dt>
-                <dd>MYR {money(review.snapshot.grossMinor)}</dd>
-              </div>
-              <div>
-                <dt>Net wages</dt>
-                <dd>MYR {money(review.snapshot.netMinor)}</dd>
-              </div>
-              <div>
-                <dt>Employer contributions</dt>
-                <dd>
-                  MYR {money(
-                    review.snapshot.employerCostMinor -
-                      review.snapshot.grossMinor,
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>Employer cost</dt>
-                <dd>MYR {money(review.snapshot.employerCostMinor)}</dd>
-              </div>
-            </dl>
-            <p class="mt-3 text-sm">
-              Employer: {review.snapshot.employer.name}
-            </p>
-            <p class="whitespace-pre-wrap text-sm">
-              {review.snapshot.draft.particulars}
-            </p>
-            {#each review.snapshot.components as item (item.itemId)}
-              {@const line = review.snapshot.draft.items.find(
-                (line) => line.itemId === item.itemId,
-              )}
-              <p class="text-sm">
-                {item.name} · {PAY_ITEM_LABELS[item.type]} · {line?.assessment ===
-                "not_applicable"
-                  ? "Does not apply"
-                  : `MYR ${money(item.amountMinor)}`}{#if line?.reason}
-                  · {line.reason}{/if}
-              </p>
-            {/each}
-            {#each review.snapshot.mappings as mapping (mapping.kind)}
-              <p class="mt-1 text-sm">
-                {mapping.label || mapping.kind}: {mapping.accountName} · {mapping.payeeName ??
-                  review.snapshot.worker.name}
-              </p>
-            {/each}
-            <form
-              method="POST"
-              action="?/approve"
-              use:enhance
-              class="mt-4 space-y-3"
-            >
-              <input
-                type="hidden"
-                name="documentId"
-                value={form.documentId}
-              /><input
-                type="hidden"
-                name="expectedVersion"
-                value={review.version}
-              /><input
-                type="hidden"
-                name="fingerprint"
-                value={review.fingerprint}
-              />
-              <label class="flex items-start gap-2 field"
-                ><input
-                  type="checkbox"
-                  name="reviewed"
-                  required
-                  class="mt-1 payroll-check"
-                  aria-describedby={review.snapshot.statutory && rules
-                    ? "approval-eligibility"
-                    : undefined}
-                />{review.snapshot.statutory
-                  ? "I confirm this payroll qualifies for automatic calculation and have reviewed the wage particulars, deductions and contributions."
-                  : "I reviewed the wage particulars, jurisdiction, applicability, deductions and contribution amounts."}
-                Approval records the payroll liability.</label
-              >
-              <button
-                class="btn-primary"
-                type="submit"
-                disabled={dirty || externalUpdate || saving}
-                >Approve payroll</button
-              >{#if dirty}<p class="field-hint">
-                  Save your changes and review the updated statement before
-                  approving.
-                </p>{/if}
-            </form>
-          </section>
-        {/if}
 
         {#if selected?.snapshot}
           {#if selected}
@@ -1775,9 +1807,8 @@
     font-weight: 600;
     margin: 22px 0 10px;
   }
-  .create-payroll :global(.detail-grid) {
-    grid-template-columns: minmax(0, 1fr);
-    max-width: 930px;
+  .editing-payroll :global(.detail-grid) {
+    max-width: 1268px;
   }
   .statutory-inputs {
     display: grid;
@@ -1812,22 +1843,84 @@
   .pay-item-reason {
     grid-column: 1/-1;
   }
-  .draft-totals {
-    border-top: 1px solid var(--border);
-    margin: 0;
-    padding-top: 16px;
+  .payroll-summary {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-    gap: 12px;
+    gap: 10px;
   }
-  .draft-totals dt {
-    font-size: 12px;
+  .payroll-summary .detail-card-head {
+    margin-bottom: 0;
+  }
+  .payroll-totals {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+  }
+  .payroll-totals > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .payroll-totals dt {
     color: var(--muted-foreground);
   }
-  .draft-totals dd {
-    font-weight: 600;
+  .payroll-totals dd {
+    margin: 0;
+    text-align: right;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
-    margin: 4px 0 0;
+  }
+  .payroll-net {
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 0;
+  }
+  .payroll-net dt,
+  .payroll-net dd {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+  .payroll-calculated-items {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .payroll-calculated-items caption {
+    text-align: left;
+    font-weight: 600;
+    padding: 12px 0 6px;
+  }
+  .payroll-calculated-items th,
+  .payroll-calculated-items td {
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  .payroll-calculated-items th:last-child,
+  .payroll-calculated-items td:last-child {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .payroll-mappings {
+    font-size: 12px;
+  }
+  .payroll-mappings summary {
+    cursor: pointer;
+  }
+  .payroll-mappings dl {
+    margin: 8px 0 0;
+  }
+  .payroll-mappings dd {
+    margin: 0 0 6px;
+    color: var(--muted-foreground);
+  }
+  .payroll-confirm {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
   }
   .payroll-disclosure {
     margin-top: 18px;
@@ -1873,12 +1966,6 @@
   }
   .payroll-subtitle {
     white-space: normal;
-  }
-  .approval-review {
-    border-color: var(--primary);
-  }
-  .approval-review h2 {
-    margin-top: 0;
   }
   .detail-card form > .btn-primary,
   .detail-card > .btn-primary,

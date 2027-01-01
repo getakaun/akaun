@@ -12,6 +12,7 @@ import {
   readPayrollSetup,
   savePayrollDraft,
   previewPayrollApproval,
+  type previewPayrollDraft,
   approvePayroll,
   recordPayrollPayment,
   voidPayroll,
@@ -24,22 +25,17 @@ type Setup = Extract<
   ReturnType<typeof readPayrollSetup>,
   { ok: true }
 >["value"];
-export type PayrollFormData =
-  | {
-      error?: string;
-      preview?: Extract<
-        ReturnType<typeof previewPayrollApproval>,
-        { ok: true }
-      >["value"];
-      documentId?: number;
-    }
-  | null
-  | undefined;
+export type PayrollFormData = { error?: string } | null | undefined;
+export type PayrollDraftSummary = Extract<
+  ReturnType<typeof previewPayrollDraft>,
+  { ok: true }
+>["value"];
 export type PayrollPageData = Setup & {
   mode: "list" | "create" | "detail";
   documents: Document[];
   selectedDocument: Document | null;
   editorDocument: Document | null;
+  approvalPreview?: ReturnType<typeof previewPayrollApproval>;
   beforeId?: number;
 };
 type Event = Pick<RequestEvent, "locals" | "url" | "params" | "setHeaders">;
@@ -91,6 +87,10 @@ export function loadPayrollDetail(event: Event): PayrollPageData {
     documents: [selected],
     selectedDocument: selected,
     editorDocument: selected.accrualRecordId ? null : selected,
+    approvalPreview:
+      !selected.accrualRecordId && values.permissions.approve
+        ? previewPayrollApproval({ db, locals: event.locals }, selected.id)
+        : undefined,
   };
 }
 export function loadPayrollCreate(event: Event): PayrollPageData {
@@ -117,21 +117,6 @@ export const payrollActions: Actions = {
     const result = savePayrollDraft({ db, locals }, parsed.value);
     if (!result.ok) return respond(result);
     redirect(303, `/payroll/${result.value.id}`);
-  },
-  preview: async ({ locals, request }) => {
-    const data = await request.formData();
-    const result = previewPayrollApproval(
-      { db, locals },
-      Number(data.get("documentId")),
-    );
-    if (!result.ok)
-      return fail(result.code === "FORBIDDEN" ? 403 : 409, {
-        error: result.reason,
-      });
-    return {
-      preview: result.value,
-      documentId: Number(data.get("documentId")),
-    };
   },
   approve: async ({ locals, request }) => {
     const data = await request.formData();

@@ -27,8 +27,8 @@ ownership, payment retry identity and private action history.
    recipient and liability account. Choose the business country in Settings →
    General. Malaysia shows EPF, SOCSO, EIS and PCB as system pay items. Assign
    their accounts and remittance groups before posting amounts.
-6. Preview the saved draft, check its employee, dates and exact totals, then approve.
-   Approval seals wage particulars and posts cost and liabilities once. It does
+6. Check the live payroll summary, save the draft, then select Confirm payroll.
+   Confirmation seals wage particulars and posts cost and liabilities once. It does
    not move bank money. Cross-month periods require an explicit cut-off review.
 7. Download the private payslip. Later profile/company edits do not change its
    issued particulars. Its separately labelled current payment view comes from
@@ -51,8 +51,8 @@ retained control accounts, irrespective of the displayed page.
 Select Malaysia in Settings → General to see its system pay items in Payroll
 settings. Disable individual items that do not apply. Custom pay items stay
 available regardless of country. A base-wage draft can use automatic rules for
-2026 and 2027 pay months. The server calculates the enabled lines in approval
-review. The approver confirms eligibility as part of that review, and issuance
+2026 and 2027 pay months. The server calculates the enabled lines in the payroll
+summary. The approver verifies eligibility when confirming payroll, and issuance
 freezes the rule version and PCB carry-forward totals. PCB uses the employee EPF
 actually included on the payslip.
 

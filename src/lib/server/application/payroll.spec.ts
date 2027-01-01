@@ -67,6 +67,7 @@ import {
   savePayrollMapping,
   savePayrollItem,
   savePayrollSetup,
+  previewPayrollDraft,
   previewPayrollApproval,
   approvePayroll,
   recordPayrollPayment,
@@ -383,17 +384,27 @@ describe("Payroll Lite", () => {
     expect(document.snapshot?.netMinor).toBe(470435);
     expect(document.snapshot?.employerCostMinor).toBe(626625);
     expect(checkIntegrity(integrityInputs(book.db)).ok).toBe(true);
-    const newYear = value(
-      savePayrollDraft(ctx(), {
-        draft: {
-          ...january,
-          periodStart: "2027-01-01",
-          periodEnd: "2027-01-31",
-          accountingDate: "2027-01-31",
-        },
-      }),
+    const newYearDraft = {
+      ...january,
+      periodStart: "2027-01-01",
+      periodEnd: "2027-01-31",
+      accountingDate: "2027-01-31",
+    };
+    const live = value(previewPayrollDraft(ctx(), newYearDraft));
+    const changed = value(
+      previewPayrollDraft(ctx(), { ...newYearDraft, gross: "8000.00" }),
     );
+    expect(
+      live.components.find((item) => item.itemId === "my-pcb")?.amountMinor,
+    ).toBe(12500);
+    expect(
+      changed.components.find((item) => item.itemId === "my-pcb")?.amountMinor,
+    ).toBe(45835);
+    expect(changed.employerCostMinor).toBeGreaterThan(live.employerCostMinor);
+    expect(live).not.toHaveProperty("fingerprint");
+    const newYear = value(savePayrollDraft(ctx(), { draft: newYearDraft }));
     const newYearReview = value(previewPayrollApproval(ctx(), newYear.id));
+    expect(newYearReview.snapshot).toMatchObject(live);
     const newYearApproval = {
       documentId: newYear.id,
       expectedVersion: newYearReview.version,
@@ -1483,6 +1494,37 @@ describe("Payroll Lite", () => {
     addRemittance(input, "epf", "50.00", "70.00");
     addRemittance(input, "socso", "9.00", "4.00");
     addRemittance(input, "eis", "1.00", "1.00");
+    const preparer = {
+      ...ctx(),
+      locals: localsFor(["payroll.read", "payroll.draft"]),
+    };
+    const summary = value(previewPayrollDraft(preparer, input));
+    const updated = value(
+      previewPayrollDraft(preparer, {
+        ...input,
+        items: input.items.map((line, index) =>
+          index === 1 ? { ...line, amount: "80.00" } : line,
+        ),
+      }),
+    );
+    expect(summary).toMatchObject({
+      netMinor: 44000,
+      employerCostMinor: 57500,
+    });
+    expect(updated).toMatchObject({
+      netMinor: 44000,
+      employerCostMinor: 58500,
+    });
+    expect(value(readPayroll(preparer))).toEqual([]);
+    expect(
+      previewPayrollDraft(
+        { ...ctx(), locals: localsFor(["payroll.read"]) },
+        input,
+      ),
+    ).toMatchObject({
+      ok: false,
+      code: "FORBIDDEN",
+    });
     const first = approve(input).document,
       second = approve(input).document;
     expect(first.snapshot).toMatchObject({

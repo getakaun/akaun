@@ -5,6 +5,8 @@ const mocked = vi.hoisted(() => ({
   setup: vi.fn(),
   save: vi.fn(),
   can: vi.fn(),
+  previewDraft: vi.fn(),
+  previewApproval: vi.fn(),
   approve: vi.fn(),
   pay: vi.fn(),
 }));
@@ -15,7 +17,8 @@ vi.mock("$lib/server/application/payroll.js", () => ({
   readPayrollSetup: mocked.setup,
   savePayrollDraft: mocked.save,
   savePayrollMapping: vi.fn(),
-  previewPayrollApproval: vi.fn(),
+  previewPayrollDraft: mocked.previewDraft,
+  previewPayrollApproval: mocked.previewApproval,
   approvePayroll: mocked.approve,
   recordPayrollPayment: mocked.pay,
   voidPayroll: vi.fn(),
@@ -27,6 +30,7 @@ import {
   loadPayrollCreate,
   payrollActions,
 } from "./payroll-pages.js";
+import { POST as postDraftPreview } from "../../routes/api/payroll/preview/+server.js";
 
 const document = {
   id: 901,
@@ -87,6 +91,61 @@ describe("payroll page boundaries", () => {
     expect(result.documents).toEqual([document]);
     expect(mocked.read).toHaveBeenCalledTimes(1);
     expect(mocked.read).toHaveBeenCalledWith({ db: {}, locals: e.locals }, 901);
+  });
+  it("loads the confirmation preview with the saved draft for approvers", () => {
+    mocked.setup.mockReturnValue({
+      ok: true,
+      value: { permissions: { approve: true } },
+    });
+    const preview = { ok: true, value: { version: "1", fingerprint: "draft" } };
+    mocked.previewApproval.mockReturnValue(preview);
+    const e = event("/payroll/901", { id: "901" });
+    expect(loadPayrollDetail(e as never).approvalPreview).toBe(preview);
+    expect(mocked.previewApproval).toHaveBeenCalledWith(
+      { db: {}, locals: e.locals },
+      901,
+    );
+  });
+  it("calculates private editor input without saving it", async () => {
+    const e = event("/api/payroll/preview");
+    const draft = { workerId: 8, gross: "500.00" };
+    const summary = { grossMinor: 50000 };
+    mocked.previewDraft.mockReturnValue({ ok: true, value: summary });
+    const response = await postDraftPreview({
+      ...e,
+      request: new Request(e.url, {
+        method: "POST",
+        body: JSON.stringify(draft),
+      }),
+    } as never);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(summary);
+    expect(e.setHeaders).toHaveBeenCalledWith({
+      "Cache-Control": "private, no-store",
+    });
+    expect(mocked.previewDraft).toHaveBeenCalledWith(
+      { db: {}, locals: e.locals },
+      draft,
+    );
+    expect(mocked.save).not.toHaveBeenCalled();
+  });
+  it("submits a saved version and fingerprint through Confirm payroll", async () => {
+    mocked.approve.mockReturnValue({ ok: true, value: document });
+    const fields = {
+      documentId: "901",
+      expectedVersion: "1",
+      fingerprint: "draft",
+    };
+    await expect(
+      payrollActions.approve!(post({ ...fields, reviewed: "on" })),
+    ).rejects.toMatchObject({
+      status: 303,
+      location: "/payroll/901",
+    });
+    expect(mocked.approve).toHaveBeenCalledWith(
+      { db: {}, locals: { user: { id: 1 } } },
+      { ...fields, documentId: 901, reviewed: true },
+    );
   });
   it("includes a focused older document without replacing the current list page", () => {
     mocked.read

@@ -96,7 +96,7 @@ function perform<T>(
   ctx: AppContext,
   ability: Parameters<typeof access>[1],
   work: (pending: DeferredEmits) => T,
-  notify = ability !== "read",
+  write = ability !== "read",
 ): AppResult<T> {
   const denied = access(ctx, ability);
   if (denied) return denied;
@@ -109,10 +109,10 @@ function perform<T>(
               const pending: DeferredEmits = [];
               const result = work(pending);
               for (const emit of pending) emit();
-              if (notify) payrollEvents.emit("refresh", {});
+              if (write) payrollEvents.emit("refresh", {});
               return ok(result);
             }),
-          { behavior: ability === "read" ? "deferred" : "immediate" },
+          { behavior: write ? "immediate" : "deferred" },
         ),
       ),
     );
@@ -798,11 +798,7 @@ function statutoryApproval(
   };
 }
 
-function approval(ctx: AppContext, documentId: number) {
-  const document = doc(ctx, documentId);
-  if (document.accrualRecordId)
-    return refuse("This payroll is already approved.");
-  const draft = parse(payrollDraftSchema, document.draft);
+function calculatePayroll(ctx: AppContext, draft: PayrollDraft) {
   if (
     draft.periodStart.slice(0, 7) !== draft.periodEnd.slice(0, 7) &&
     !draft.cutoffReviewed
@@ -1004,17 +1000,63 @@ function approval(ctx: AppContext, documentId: number) {
     statutory: automatic?.statutory,
   };
   return {
+    snapshot,
+    requiredItems: definitions
+      .filter((item) => item.requiredReview)
+      .map((item) => item.id),
+  };
+}
+
+function approval(ctx: AppContext, documentId: number) {
+  const document = doc(ctx, documentId);
+  if (document.accrualRecordId)
+    return refuse("This payroll is already approved.");
+  const draft = parse(payrollDraftSchema, document.draft);
+  const { snapshot, requiredItems } = calculatePayroll(ctx, draft);
+  return {
     document,
     snapshot,
     fingerprint: hash({
       version: document.version,
       snapshot,
       closedThrough: closedThrough(ctx.db),
-      requiredItems: definitions
-        .filter((item) => item.requiredReview)
-        .map((item) => item.id),
+      requiredItems,
     }),
   };
+}
+
+/** Calculate the editor fields without saving a draft or authorizing approval. */
+export function previewPayrollDraft(ctx: AppContext, input: unknown) {
+  return perform(
+    ctx,
+    "draft",
+    () => {
+      const { snapshot } = calculatePayroll(
+        ctx,
+        parse(payrollDraftSchema, input),
+      );
+      const {
+        grossMinor,
+        netMinor,
+        employerCostMinor,
+        components,
+        mappings,
+        statutory,
+      } = snapshot;
+      return {
+        grossMinor,
+        netMinor,
+        employerCostMinor,
+        components,
+        mappings,
+        statutory: statutory && {
+          rules: statutory.rules,
+          month: statutory.month,
+        },
+      };
+    },
+    false,
+  );
 }
 
 export function previewPayrollApproval(ctx: AppContext, documentId: number) {
@@ -1054,7 +1096,7 @@ export function approvePayroll(ctx: AppContext, input: unknown) {
     const result = approval(ctx, existing.id);
     if (result.fingerprint !== value.fingerprint)
       return refuse(
-        "Payroll inputs or settings changed. Preview and review again.",
+        "Payroll inputs or settings changed. Check the updated summary before confirming again.",
       );
     const snapshot = {
       ...result.snapshot,

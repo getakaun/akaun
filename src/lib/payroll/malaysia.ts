@@ -1,6 +1,12 @@
 import rules from "./malaysia-2026.json";
+import pcb2027 from "./malaysia-2027.json";
 
-export const MALAYSIA_RULE_VERSION = "MY-2026-standard-monthly";
+const pcbSchedules = new Map([
+  ["2026", { individualReliefMinor: 900_000, pcb: rules.pcb }],
+  ["2027", pcb2027],
+]);
+export const MALAYSIA_PAYROLL_COVERAGE = `${[...pcbSchedules.keys()].join(" and ")} pay months`;
+
 export const MALAYSIA_PAY_ITEMS = [
   { id: "my-epf-employee", name: "EPF", type: "deduction" },
   { id: "my-epf-employer", name: "EPF", type: "contribution" },
@@ -31,8 +37,15 @@ function band(
   return [row[0], row[1], row[2]];
 }
 
-export function malaysiaPayrollMonth(date: string) {
-  return /^2026-(0[1-9]|1[0-2])(?:-|$)/.test(date);
+function pcbScheduleForMonth(month: string) {
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+    return pcbSchedules.get(month.slice(0, 4));
+}
+
+export function malaysiaRulesForMonth(month: string) {
+  if (!pcbScheduleForMonth(month)) return null;
+  const year = month.slice(0, 4);
+  return { version: `MY-${year}-standard-monthly`, name: `Malaysia ${year}` };
 }
 
 /**
@@ -46,8 +59,11 @@ export function calculateMalaysiaPayroll(
   opening: MalaysiaYearToDate,
   includeEmployeeEpf = true,
 ): Record<StatutoryItemId, number> {
-  if (!/^2026-(0[1-9]|1[0-2])$/.test(month))
-    throw new Error("The Malaysia automatic rules cover 2026 pay months.");
+  const pcbSchedule = pcbScheduleForMonth(month);
+  if (!pcbSchedule)
+    throw new Error(
+      `The Malaysia automatic rules cover ${MALAYSIA_PAYROLL_COVERAGE}.`,
+    );
   if (
     !Number.isSafeInteger(gross) ||
     gross <= 0 ||
@@ -97,10 +113,10 @@ export function calculateMalaysiaPayroll(
     BigInt(opening.gross - priorEpf) +
     BigInt(gross - currentEpf) +
     BigInt(gross - futureEpf) * BigInt(monthsRemaining) -
-    900_000n;
+    BigInt(pcbSchedule.individualReliefMinor);
   const pcbBand =
     annualChargeable > 500_000n
-      ? rules.pcb.find(
+      ? pcbSchedule.pcb.find(
           ([upper]) => upper === null || annualChargeable <= BigInt(upper),
         )
       : undefined;

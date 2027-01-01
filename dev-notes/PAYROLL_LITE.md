@@ -50,10 +50,11 @@ retained control accounts, irrespective of the displayed page.
 
 Select Malaysia in Settings → General to see its system pay items in Payroll
 settings. Disable individual items that do not apply. Custom pay items stay
-available regardless of country. A base-wage draft can use the automatic 2026
-rules after the preparer confirms eligibility. The server calculates the enabled
-lines in approval review and freezes the rule version and PCB carry-forward
-totals when issued. PCB uses the employee EPF actually included on the payslip.
+available regardless of country. A base-wage draft can use automatic rules for
+2026 and 2027 pay months. The server calculates the enabled lines in approval
+review. The approver confirms eligibility as part of that review, and issuance
+freezes the rule version and PCB carry-forward totals. PCB uses the employee EPF
+actually included on the payslip.
 
 This profile covers regular base wages for a Malaysian employee aged 18–59 in
 EPF Part A, SOCSO first category, and EIS, with resident PCB Category 1, no
@@ -72,6 +73,7 @@ The source-controlled integer-sen tables are based on the published schedules:
 - [PERKESO contribution rates](https://www.perkeso.gov.my/en/rate-of-contribution.html) and [Act A1788, Third Schedule, first phase](https://www.perkeso.gov.my/images/akta/ACT%204/Act_A1788_-_EMPLOYEES_SOCIAL_SECURITY_AMENDMENT_ACT_2026.pdf).
 - [EIS Act A1725, Second Schedule](https://perkeso.gov.my/images/akta/ACT%20800/ACT%20A1725%20%28BI%29_EMPLOYMENT%20INSURANCE%20SYSTEM%20%28AMENDMENT%29%20ACT%202024.pdf).
 - [HASiL 2026 computerized PCB specification, normal remuneration and Table 1](https://www.hasil.gov.my/wp-content/uploads/spesifikasi-kaedah-pengiraan-berkomputer-pcb-2026.pdf).
+- [HASiL 2027 computerized PCB specification](https://www.hasil.gov.my/wp-content/uploads/Spesifikasi-Kaedah-Pengiraan-Berkomputer-PCB-2027.pdf), updated 1 January 2027. The 2027 table uses the Category 1 figures from Table 1 and the RM12,000 personal relief. The normal remuneration formula remains the same.
 
 The numeric data was cross-checked against the [Payroll Insight statutory
 transcriptions and source notes](https://github.com/Hollowpath/payroll-insight/blob/main/docs/statutory-data.md).

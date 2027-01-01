@@ -234,7 +234,31 @@ describe("Payroll Lite", () => {
     expect(
       MY.calculate("2026-12", 550000, { ...december, pcb: 181999 })["my-pcb"],
     ).toBe(1005);
-    expect(() => MY.calculate("2027-01", 550000, zero)).toThrow("2026");
+    expect(() => MY.calculate("2028-01", 550000, zero)).toThrow(
+      "2026 and 2027 pay months",
+    );
+  });
+
+  it("uses the 2027 HASiL personal relief and revised PCB bands", () => {
+    const zero = { gross: 0, epf: 0, pcb: 0 };
+    expect(MY.calculate("2027-01", 550000, zero)).toMatchObject({
+      "my-epf-employee": 60500,
+      "my-epf-employer": 66000,
+      "my-eis-employee": 1090,
+      "my-eis-employer": 1090,
+      "my-pcb": 12500,
+    });
+    const december2026 = MY.calculate("2026-12", 550000, zero);
+    const january2027 = MY.calculate("2027-01", 550000, zero);
+    expect(january2027["my-socso-employee"]).toBe(
+      december2026["my-socso-employee"],
+    );
+    expect(january2027["my-socso-employer"]).toBe(
+      december2026["my-socso-employer"],
+    );
+    expect(MY.calculate("2027-01", 800000, zero)["my-pcb"]).toBe(45835);
+    expect(MY.calculate("2027-01", 1200000, zero)["my-pcb"]).toBe(131835);
+    expect(MY.calculate("2027-01", 9000000, zero)["my-pcb"]).toBe(2223335);
   });
 
   it("picks statutory rules by business country and by item id", () => {
@@ -251,8 +275,14 @@ describe("Payroll Lite", () => {
     );
     expect(enabled.size).toBe(6);
     expect(enabled.has("my-pcb")).toBe(false);
-    expect(MY.coversMonth("2026-03")).toBe(true);
-    expect(MY.coversMonth("2027-01")).toBe(false);
+    expect(MY.rulesForMonth("2026-03")?.version).toBe(
+      "MY-2026-standard-monthly",
+    );
+    expect(MY.rulesForMonth("2027-01")?.version).toBe(
+      "MY-2027-standard-monthly",
+    );
+    expect(MY.rulesForMonth("2027-13")).toBeNull();
+    expect(MY.rulesForMonth("2028-01")).toBeNull();
   });
 
   it("reads a draft saved before the statutory rename", () => {
@@ -265,7 +295,6 @@ describe("Payroll Lite", () => {
     });
     expect(legacy).not.toHaveProperty("malaysia");
     expect(legacy.statutory).toEqual({
-      confirmed: true,
       opening: { gross: "100.00", epf: "11.00", pcb: "0" },
     });
     expect(
@@ -274,7 +303,7 @@ describe("Payroll Lite", () => {
         malaysia: { confirmed: false },
         statutory: { confirmed: true },
       }).statutory,
-    ).toEqual({ confirmed: true });
+    ).toEqual({});
   });
 
   it("refuses automatic statutory payroll when the business country has no rules", () => {
@@ -284,7 +313,7 @@ describe("Payroll Lite", () => {
       periodStart: "2026-01-01",
       periodEnd: "2026-01-31",
       accountingDate: "2026-01-31",
-      statutory: { confirmed: true },
+      statutory: {},
     };
     setSetting(book.db, SETTING_KEYS.companyCountry, "SG");
     const saved = value(savePayrollDraft(ctx(), { draft: january }));
@@ -338,17 +367,8 @@ describe("Payroll Lite", () => {
       periodStart: "2026-01-01",
       periodEnd: "2026-01-31",
       accountingDate: "2026-01-31",
-      statutory: { confirmed: true },
+      statutory: {},
     };
-    const unconfirmed = value(
-      savePayrollDraft(ctx(), {
-        draft: { ...january, statutory: { confirmed: false } },
-      }),
-    );
-    expect(previewPayrollApproval(ctx(), unconfirmed.id)).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("Confirm"),
-    });
     const { document } = approve(january);
     expect(document.snapshot?.statutory).toMatchObject({
       rules: "MY-2026-standard-monthly",
@@ -363,6 +383,34 @@ describe("Payroll Lite", () => {
     expect(document.snapshot?.netMinor).toBe(470435);
     expect(document.snapshot?.employerCostMinor).toBe(626625);
     expect(checkIntegrity(integrityInputs(book.db)).ok).toBe(true);
+    const newYear = value(
+      savePayrollDraft(ctx(), {
+        draft: {
+          ...january,
+          periodStart: "2027-01-01",
+          periodEnd: "2027-01-31",
+          accountingDate: "2027-01-31",
+        },
+      }),
+    );
+    const newYearReview = value(previewPayrollApproval(ctx(), newYear.id));
+    const newYearApproval = {
+      documentId: newYear.id,
+      expectedVersion: newYearReview.version,
+      fingerprint: newYearReview.fingerprint,
+    };
+    expect(
+      approvePayroll(ctx(), { ...newYearApproval, reviewed: false }).ok,
+    ).toBe(false);
+    const newYearDocument = value(
+      approvePayroll(ctx(), { ...newYearApproval, reviewed: true }),
+    );
+    expect(newYearDocument.snapshot?.statutory).toMatchObject({
+      rules: "MY-2027-standard-monthly",
+      month: "2027-01",
+      fromMonth: "2027-01",
+      yearToDate: { gross: 550000, epf: 60500, pcb: 12500 },
+    });
     const february = value(
       savePayrollDraft(ctx(), {
         draft: {

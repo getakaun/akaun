@@ -61,7 +61,8 @@
   );
   const statutoryAvailable = $derived(enabledStatutory.size > 0);
   function blank(): PayrollDraft {
-    const auto = statutoryAvailable && !!rules?.coversMonth(today);
+    const auto =
+      statutoryAvailable && !!rules?.rulesForMonth(today.slice(0, 7));
     return {
       workerId: 0,
       periodStart: today,
@@ -70,7 +71,7 @@
       cutoffReviewed: false,
       gross: "",
       particulars: "",
-      statutory: auto ? { confirmed: false } : undefined,
+      statutory: auto ? {} : undefined,
       items: data.items
         .filter(
           (item) =>
@@ -101,12 +102,13 @@
     untrack(() => copyDraft(initialDocument?.draft ?? blank())),
   );
   let draft = $state<PayrollDraft>(untrack(() => copyDraft(initialDraft)));
-  const autoAllowedForMonth = $derived(
-    statutoryAvailable && !!rules?.coversMonth(draft.periodEnd),
+  const monthRules = $derived(
+    rules?.rulesForMonth(draft.periodEnd.slice(0, 7)),
   );
+  const autoAllowedForMonth = $derived(statutoryAvailable && !!monthRules);
   function setStatutoryMode(active: boolean) {
     if (active) {
-      draft.statutory = { confirmed: false };
+      draft.statutory = {};
       draft.items = draft.items.filter(
         (line) => !isStatutoryItemOf(rules, line.itemId),
       );
@@ -984,8 +986,7 @@
                     }))}
                     onValueChange={(value) => {
                       draft.workerId = Number(value);
-                      if (draft.statutory)
-                        draft.statutory = { confirmed: false };
+                      if (draft.statutory) draft.statutory = {};
                     }}
                   />
                 </div>
@@ -1058,8 +1059,8 @@
                           ? [
                               {
                                 value: "auto",
-                                label: rules
-                                  ? `Automatic · ${rules.rulesName}`
+                                label: monthRules
+                                  ? `Automatic · ${monthRules.name}`
                                   : "Automatic",
                               },
                             ]
@@ -1080,19 +1081,7 @@
                       </p>{/if}
                   </div>
                   {#if draft.statutory && rules}
-                    <label class="flex items-start gap-2 field">
-                      <input
-                        class="payroll-check"
-                        type="checkbox"
-                        aria-describedby="payroll-eligibility"
-                        bind:checked={draft.statutory.confirmed}
-                      />
-                      <span
-                        >I confirm this payroll qualifies for automatic
-                        calculation.</span
-                      >
-                    </label>
-                    <p class="field-hint" id="payroll-eligibility">
+                    <p class="field-hint">
                       {rules.eligibility}
                       {rules.eligibilityHint}
                     </p>
@@ -1286,13 +1275,22 @@
             aria-label="Approval review"
           >
             <h2 class="section-heading">Review payroll approval</h2>
-            {#if review.snapshot.statutory}<p class="field-hint">
-                Calculated using the {rules?.ruleVersion ===
+            {#if review.snapshot.statutory}
+              {@const reviewedRules = rules?.rulesForMonth(
+                review.snapshot.statutory.month,
+              )}
+              <p class="field-hint">
+                Calculated using the {reviewedRules?.version ===
                 review.snapshot.statutory.rules
-                  ? rules.rulesName
+                  ? reviewedRules.name
                   : review.snapshot.statutory.rules} rules for {review.snapshot
                   .statutory.month}.
-              </p>{/if}
+              </p>
+              {#if rules}<p class="field-hint" id="approval-eligibility">
+                  {rules.eligibility}
+                  {rules.eligibilityHint}
+                </p>{/if}
+            {/if}
             <p class="mt-2">
               {review.snapshot.worker.name} · {review.snapshot.draft
                 .periodStart} to {review.snapshot.draft.periodEnd}
@@ -1370,9 +1368,13 @@
                   name="reviewed"
                   required
                   class="mt-1 payroll-check"
-                />I reviewed the wage particulars, jurisdiction, applicability,
-                deductions and contribution amounts. Approval records the
-                payroll liability.</label
+                  aria-describedby={review.snapshot.statutory && rules
+                    ? "approval-eligibility"
+                    : undefined}
+                />{review.snapshot.statutory
+                  ? "I confirm this payroll qualifies for automatic calculation and have reviewed the wage particulars, deductions and contributions."
+                  : "I reviewed the wage particulars, jurisdiction, applicability, deductions and contribution amounts."}
+                Approval records the payroll liability.</label
               >
               <button
                 class="btn-primary"

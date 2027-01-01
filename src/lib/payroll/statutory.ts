@@ -1,9 +1,9 @@
 import type { PayItemType } from "$lib/payroll.js";
 import {
   MALAYSIA_PAY_ITEMS,
-  MALAYSIA_RULE_VERSION,
+  MALAYSIA_PAYROLL_COVERAGE,
   calculateMalaysiaPayroll,
-  malaysiaPayrollMonth,
+  malaysiaRulesForMonth,
 } from "./malaysia.js";
 
 /**
@@ -18,19 +18,17 @@ import {
  */
 export type StatutoryPayrollModule = {
   country: string;
-  ruleVersion: string;
   /** What the rules calculate: "EPF, SOCSO, EIS and PCB". */
   label: string;
-  /** The rules' name in a sentence: "Malaysia 2026". */
-  rulesName: string;
-  /** The pay months covered, in a sentence: "2026 pay months". */
+  /** The pay months covered, in a sentence. */
   coverage: string;
-  /** The employee conditions the preparer confirms before automatic mode. */
+  /** The conditions the approver confirms for automatic payroll. */
   eligibility: string;
   /** When to use manual amounts instead. */
   eligibilityHint: string;
   payItems: readonly { id: string; name: string; type: PayItemType }[];
-  coversMonth(month: string): boolean;
+  /** The issued rule version and display name for a supported pay month. */
+  rulesForMonth(month: string): { version: string; name: string } | null;
   openingFields: readonly { key: string; label: string }[];
   requiresOpening(enabledItems: ReadonlySet<string>): boolean;
   /** Amounts in minor units by pay item id. Throws when the input is outside the rules. */
@@ -50,16 +48,14 @@ export type StatutoryPayrollModule = {
 
 const malaysia: StatutoryPayrollModule = {
   country: "MY",
-  ruleVersion: MALAYSIA_RULE_VERSION,
   label: "EPF, SOCSO, EIS and PCB",
-  rulesName: "Malaysia 2026",
-  coverage: "2026 pay months",
+  coverage: MALAYSIA_PAYROLL_COVERAGE,
   eligibility:
     "Malaysian employee aged 18–59, with EPF Part A, SOCSO first category, EIS, and resident PCB Category 1 (single, no dependants). This month is regular base pay only, paid in the same month.",
   eligibilityHint:
     "Use manual amounts for SKBBK participants, prior-employer income, optional tax claims, zakat, special tax treatment, or additional remuneration.",
   payItems: MALAYSIA_PAY_ITEMS,
-  coversMonth: malaysiaPayrollMonth,
+  rulesForMonth: malaysiaRulesForMonth,
   requiresOpening: (enabledItems) => enabledItems.has("my-pcb"),
   openingFields: [
     { key: "gross", label: "Prior gross pay" },

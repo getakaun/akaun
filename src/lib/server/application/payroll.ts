@@ -656,11 +656,8 @@ function statutoryApproval(
   const month = draft.periodEnd.slice(0, 7);
   const year = month.slice(0, 4);
   const country = countryLabel(module.country);
-  if (!draft.statutory || !draft.statutory.confirmed)
-    return refuse(
-      `Confirm this employee meets the ${country} automatic payroll conditions.`,
-    );
-  if (!module.coversMonth(month))
+  const rules = module.rulesForMonth(month);
+  if (!rules)
     return refuse(
       `The ${country} automatic rules cover ${module.coverage}. Use reviewed manual amounts for other months.`,
     );
@@ -695,11 +692,12 @@ function statutoryApproval(
   const zero = () =>
     Object.fromEntries(module.openingFields.map(({ key }) => [key, 0]));
   const requiresOpening = module.requiresOpening(enabledItems);
+  const enteredOpening = draft.statutory?.opening;
   let opening: Record<string, number> = zero();
   let fromMonth = month;
   let openingComplete = true;
   if (prior?.month === priorMonth && prior.openingComplete !== false) {
-    if (draft.statutory.opening)
+    if (enteredOpening)
       return refuse(
         "Clear opening balances to carry forward the prior automatic payroll.",
       );
@@ -747,17 +745,19 @@ function statutoryApproval(
       opening = { ...zero(), ...prior.yearToDate };
     }
   } else if (!month.endsWith("-01")) {
-    const amounts = draft.statutory.opening;
-    if (requiresOpening && !amounts)
+    if (requiresOpening && !enteredOpening)
       return refuse(
         "Enter PCB opening balances for earlier months of this tax year, or issue the preceding month in Akaun.",
       );
-    openingComplete = !!amounts;
-    if (amounts)
+    openingComplete = !!enteredOpening;
+    if (enteredOpening)
       opening = Object.fromEntries(
-        module.openingFields.map(({ key }) => [key, minor(amounts[key] ?? "")]),
+        module.openingFields.map(({ key }) => [
+          key,
+          minor(enteredOpening[key] ?? ""),
+        ]),
       );
-  } else if (draft.statutory.opening) {
+  } else if (enteredOpening) {
     return refuse(
       "January starts with zero year-to-date amounts. Clear the PCB opening balances.",
     );
@@ -780,12 +780,12 @@ function statutoryApproval(
     itemId: id,
     assessment: "amount",
     amount: formatMinor(amount),
-    reason: module.ruleVersion,
+    reason: rules.version,
   }));
   return {
     lines,
     statutory: {
-      rules: module.ruleVersion,
+      rules: rules.version,
       month,
       fromMonth,
       openingComplete,
@@ -854,7 +854,7 @@ function approval(ctx: AppContext, documentId: number) {
       "Enable at least one statutory pay item in Payroll settings, or use manual amounts.",
     );
   const month = draft.periodEnd.slice(0, 7);
-  const issued = module?.coversMonth(month)
+  const issued = module?.rulesForMonth(month)
     ? issuedPayrollForYear(ctx, draft.workerId, month.slice(0, 4))
     : [];
   if (

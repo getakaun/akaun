@@ -45,7 +45,6 @@ const draftObject = z.object({
   // opening fields.
   statutory: z
     .object({
-      confirmed: z.boolean(),
       opening: z
         .record(z.string().max(40), z.string().max(30))
         .refine((opening) => Object.keys(opening).length <= 10, {

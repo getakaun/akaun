@@ -44,12 +44,20 @@
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
   const money = formatMinorAmount;
+  const itemList = new Intl.ListFormat("en-MY");
   const today = localToday();
   // The business country's statutory rules (Settings → General), when Akaun
   // has them; automatic mode calculates the enabled items.
   const rules = $derived(statutoryModuleFor(data.statutory?.country));
   const enabledStatutory = $derived(
     rules ? activeStatutoryItems(rules, data.items) : new Set<string>(),
+  );
+  const automaticEmployerItems = $derived(
+    rules?.payItems
+      .filter(
+        (item) => item.type === "contribution" && enabledStatutory.has(item.id),
+      )
+      .map((item) => item.name) ?? [],
   );
   const statutoryAvailable = $derived(enabledStatutory.size > 0);
   function blank(): PayrollDraft {
@@ -147,6 +155,7 @@
     return {
       gross,
       deductions,
+      contributions,
       net: gross - deductions,
       cost: gross + contributions,
     };
@@ -1075,11 +1084,18 @@
                       <input
                         class="payroll-check"
                         type="checkbox"
+                        aria-describedby="payroll-eligibility"
                         bind:checked={draft.statutory.confirmed}
                       />
-                      <span>{rules.eligibility}</span>
+                      <span
+                        >I confirm this payroll qualifies for automatic
+                        calculation.</span
+                      >
                     </label>
-                    <p class="field-hint">{rules.eligibilityHint}</p>
+                    <p class="field-hint" id="payroll-eligibility">
+                      {rules.eligibility}
+                      {rules.eligibilityHint}
+                    </p>
                     {#if (rules.requiresOpening(enabledStatutory) && draft.periodEnd.slice(5, 7) !== "01") || draft.statutory.opening}
                       <label class="flex items-start gap-2 field">
                         <input
@@ -1134,7 +1150,13 @@
                       {/if}
                     {/if}
                     <p class="field-hint">
-                      Enabled statutory amounts appear in the approval review.
+                      Save the draft, then select <strong
+                        >Review approval</strong
+                      >
+                      to see the calculated amounts{#if automaticEmployerItems.length},
+                        including employer contributions for {itemList.format(
+                          automaticEmployerItems,
+                        )}{/if}.
                     </p>
                   {/if}
                 </div>
@@ -1246,6 +1268,10 @@
                     <dd>MYR {money(draftTotals.net)}</dd>
                   </div>
                   <div>
+                    <dt>Employer contributions</dt>
+                    <dd>MYR {money(draftTotals.contributions)}</dd>
+                  </div>
+                  <div>
                     <dt>Employer cost</dt>
                     <dd>MYR {money(draftTotals.cost)}</dd>
                   </div>
@@ -1272,7 +1298,7 @@
                 .periodStart} to {review.snapshot.draft.periodEnd}
             </p>
             <p>Accounting date: {review.snapshot.draft.accountingDate}</p>
-            <dl class="my-3 grid grid-cols-3 gap-3">
+            <dl class="my-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div>
                 <dt>Gross wages</dt>
                 <dd>MYR {money(review.snapshot.grossMinor)}</dd>
@@ -1280,6 +1306,15 @@
               <div>
                 <dt>Net wages</dt>
                 <dd>MYR {money(review.snapshot.netMinor)}</dd>
+              </div>
+              <div>
+                <dt>Employer contributions</dt>
+                <dd>
+                  MYR {money(
+                    review.snapshot.employerCostMinor -
+                      review.snapshot.grossMinor,
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>Employer cost</dt>

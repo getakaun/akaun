@@ -39,6 +39,7 @@
 	import type { PageData } from './$types.js';
 
 	let { data }: { data: PageData } = $props();
+	let purchaseBill = $state<number | null>(null);
 
 	type JobState =
 		| 'queued'
@@ -451,6 +452,7 @@
 		delete confirmErrors[jobId];
 
 		const result = await res.json().catch(() => ({ uncategorised: false }));
+		if (data.purchaseOrder && typeof result.id === 'number' && !isIncome && !isTransferRow(job)) purchaseBill = result.id;
 		jobs = jobs.map((j) =>
 			j.id === jobId
 				? {
@@ -710,6 +712,18 @@
 	</header>
 
 	<div class="dash-scroll">
+		{#if data.purchaseOrder}
+			<div class="detail-card mb-3 flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<p class="text-sm font-medium">Importing a bill for {data.purchaseOrder.number}</p>
+					<p class="text-muted-foreground text-xs">Confirm the bill with this supplier and Accounts Payable, then link it to the order.</p>
+				</div>
+				<Button size="sm" variant={purchaseBill ? 'default' : 'outline'}
+					href={resolve('/(app)/purchase-orders/[id]', { id: String(data.purchaseOrder.id) }) + (purchaseBill ? `?bill=${purchaseBill}` : '')}>
+					{purchaseBill ? 'Match confirmed bill' : 'Back to purchase order'}
+				</Button>
+			</div>
+		{/if}
 		<!-- Drop zone -->
 		<div
 			class="dropzone"

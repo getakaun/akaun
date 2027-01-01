@@ -39,8 +39,11 @@ export function cleanText(s: string | null | undefined): string {
 
 /** A bare amount in the document currency's own decimals (JPY → 0, KWD → 3).
  * Only for figures under a column header that already names the currency. */
-export function fmt(n: number, currency: string): string {
-  const decimals = currencyDecimals(currency);
+export function fmt(
+  n: number,
+  currency: string,
+  decimals = currencyDecimals(currency),
+): string {
   return new Intl.NumberFormat("en-MY", {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,

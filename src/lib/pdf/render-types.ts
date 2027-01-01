@@ -11,6 +11,7 @@ export type LayoutLineItem = {
   description: string;
   quantity: number;
   unitPrice: number;
+  unitPriceDecimals?: number;
   lineTotal: number;
 };
 
@@ -19,6 +20,9 @@ export type LayoutRenderData = {
     invoiceNumber?: string;
     quotationNumber?: string;
     receipt?: ReceiptDetails;
+    purchaseOrderNumber?: string;
+    deliveryDate?: string;
+    recipientLabel?: string;
     issueDate: string | null;
     dueDate?: string | null;
     expiryDate?: string | null;

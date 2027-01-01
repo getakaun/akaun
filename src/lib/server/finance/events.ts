@@ -10,6 +10,7 @@ import { DeferrableEmitter } from "../unit-of-work.js";
 // they fed (contracts/events.md).
 export const contactEvents = new DeferrableEmitter();
 export const quotationEvents = new DeferrableEmitter();
+export const purchaseOrderEvents = new DeferrableEmitter();
 export const invoiceEvents = new DeferrableEmitter();
 
 // Each open SSE connection registers 2 listeners (an `*-update` + an `*-delete`
@@ -18,6 +19,11 @@ export const invoiceEvents = new DeferrableEmitter();
 // streams before Node's leak warning. Listeners are cleaned up reliably, so the
 // limit only guards against a genuine leak, not normal load.
 const MAX_LISTENERS = 200;
-for (const emitter of [contactEvents, quotationEvents, invoiceEvents]) {
+for (const emitter of [
+  contactEvents,
+  quotationEvents,
+  invoiceEvents,
+  purchaseOrderEvents,
+]) {
   emitter.setMaxListeners(MAX_LISTENERS);
 }

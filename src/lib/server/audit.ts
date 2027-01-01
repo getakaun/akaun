@@ -13,6 +13,7 @@ export type RecordType =
   | "tax_worksheet"
   | "fixed_asset"
   | "contact"
+  | "purchase_order"
   | "quotation"
   | "invoice"
   // A bank statement. Its lines and matches are filed here; an allocation that
@@ -55,6 +56,7 @@ export const AUDIT_PERMISSION: Record<RecordType, LeafPermission> = {
   account: "accounts.read",
   settlement: "records.read",
   contact: "contacts.read",
+  purchase_order: "purchaseOrders.read",
   quotation: "quotations.read",
   invoice: "invoices.read",
   reconciliation: "reconciliation.read",
@@ -217,6 +219,8 @@ function currentLabel(db: Db, type: RecordType, id: string): string | null {
       return one(
         sql`SELECT invoice_number AS label FROM invoices WHERE id = ${id}`,
       );
+    case "purchase_order":
+      return one(sql`SELECT number AS label FROM purchase_orders WHERE id = ${id}`);
     case "quotation":
       return one(
         sql`SELECT quotation_number AS label FROM quotations WHERE id = ${id}`,

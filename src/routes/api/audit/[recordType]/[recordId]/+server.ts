@@ -21,5 +21,23 @@ export const GET: RequestHandler = ({ locals, params }) => {
   if (!recordId || recordId.length > 200)
     return Response.json({ error: "Invalid record id" }, { status: 400 });
 
-  return Response.json(getAuditTrail(db, recordType, recordId));
+  const trail = getAuditTrail(db, recordType, recordId);
+  if (recordType === "purchase_order" && !can(locals, "records.read")) {
+    const privateFields = new Set([
+      "linkedBill",
+      "unlinkedBill",
+      "paymentException",
+      "linkedCharge",
+      "unlinkedCharge",
+    ]);
+    return Response.json(
+      trail.map((entry) => ({
+        ...entry,
+        changes:
+          entry.changes?.filter((change) => !privateFields.has(change.field)) ??
+          null,
+      })),
+    );
+  }
+  return Response.json(trail);
 };

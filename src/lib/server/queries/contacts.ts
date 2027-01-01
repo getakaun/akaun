@@ -16,6 +16,7 @@ import {
   ledgerRecords,
   ledgerMovements,
   quotations,
+  purchaseOrders,
   invoices,
 } from "../db/schema.js";
 import {
@@ -317,6 +318,15 @@ export function isContactReferenced(db: Db, id: number): boolean {
     .where(eq(invoices.contactId, id))
     .get();
   if (invoiceRef) return true;
+
+  if (
+    db
+      .select({ id: purchaseOrders.id })
+      .from(purchaseOrders)
+      .where(eq(purchaseOrders.supplierId, id))
+      .get()
+  )
+    return true;
 
   return isPartnerAccountOwner(db, id);
 }
@@ -655,6 +665,14 @@ export function mergeContacts(
       tx.update(invoices)
         .set({ contactId: survivorId })
         .where(inArray(invoices.contactId, losers))
+        .run();
+
+      tx.update(purchaseOrders)
+        .set({
+          supplierId: survivorId,
+          version: sql`${purchaseOrders.version} + 1`,
+        })
+        .where(inArray(purchaseOrders.supplierId, losers))
         .run();
 
       // c. Union losers' roles into survivor BEFORE the delete (cascade would wipe them).

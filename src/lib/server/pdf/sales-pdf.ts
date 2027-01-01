@@ -195,6 +195,33 @@ export async function salesPdfResponse(
       ? (doc as Invoice).invoiceNumber
       : (doc as Quotation).quotationNumber;
 
+  try {
+    const buffer = await renderDocumentPdf(
+      db,
+      kind === "invoice"
+        ? SETTING_KEYS.pdfInvoiceLayoutKey
+        : SETTING_KEYS.pdfQuotationLayoutKey,
+      number,
+      (settings) => salesPdfData(kind, doc, settings),
+    );
+    return new Response(new Uint8Array(buffer), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${number}.pdf"`,
+      },
+    });
+  } catch (err) {
+    console.error(`PDF generation failed for ${kind}`, doc.id, err);
+    return new Response("PDF generation failed", { status: 500 });
+  }
+}
+
+export function renderDocumentPdf(
+  db: Db,
+  layoutKey: string,
+  number: string,
+  data: (settings: LayoutRenderData["settings"]) => LayoutRenderData,
+) {
   const settings = {
     companyName: getSetting(db, SETTING_KEYS.companyName) ?? "",
     companyAddress: getSetting(db, SETTING_KEYS.companyAddress) ?? "",
@@ -213,28 +240,5 @@ export async function salesPdfResponse(
       getSetting(db, SETTING_KEYS.pdfThemeColor) || DEFAULT_PDF_THEME_COLOR,
   };
 
-  try {
-    const render = getLayout(
-      getSetting(
-        db,
-        kind === "invoice"
-          ? SETTING_KEYS.pdfInvoiceLayoutKey
-          : SETTING_KEYS.pdfQuotationLayoutKey,
-      ),
-    );
-    const buffer = await render(
-      salesPdfData(kind, doc, settings),
-      theme,
-      number,
-    );
-    return new Response(new Uint8Array(buffer), {
-      headers: {
-        "Content-Type": "application/pdf",
-        "Content-Disposition": `inline; filename="${number}.pdf"`,
-      },
-    });
-  } catch (err) {
-    console.error(`PDF generation failed for ${kind}`, doc.id, err);
-    return new Response("PDF generation failed", { status: 500 });
-  }
+  return getLayout(getSetting(db, layoutKey))(data(settings), theme, number);
 }

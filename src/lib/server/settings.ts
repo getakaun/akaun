@@ -5,6 +5,7 @@ import {
   ledgerRecords,
   quotations,
   invoices,
+  purchaseOrderRevisions,
   contacts,
   payrollDocuments,
   taxWorksheetRevisions,
@@ -100,7 +101,7 @@ export function hasAnyDocuments(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   db: BunSQLiteDatabase<any>,
 ): boolean {
-  return [ledgerRecords, quotations, invoices].some(
+  return [ledgerRecords, quotations, invoices, purchaseOrderRevisions].some(
     (table) =>
       (db
         .select({ n: sql<number>`count(*)` })

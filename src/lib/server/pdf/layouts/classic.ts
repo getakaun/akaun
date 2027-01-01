@@ -66,7 +66,11 @@ export function renderClassic(
   const isInvoice = docTypeLabel === "INVOICE";
   const receipt = docu.receipt;
   const docNumber =
-    receipt?.number ?? docu.invoiceNumber ?? docu.quotationNumber ?? "";
+    receipt?.number ??
+    docu.invoiceNumber ??
+    docu.quotationNumber ??
+    docu.purchaseOrderNumber ??
+    "";
   // A cancelled invoice asks for nothing, so it never says what is "due".
   const isVoid = data.statusStamp === "VOID";
 
@@ -140,6 +144,8 @@ export function renderClassic(
     const paidDate = latestSettlementDate(docu.settlements) ?? docu.issueDate;
     metaRows.push(["Date paid", fmtDate(paidDate)]);
   }
+  if (docu.deliveryDate)
+    metaRows.push(["Deliver by", fmtDate(docu.deliveryDate)]);
   if (!isInvoice && docu.expiryDate) {
     metaRows.push(["Valid until", fmtDate(docu.expiryDate)]);
   }
@@ -218,9 +224,12 @@ export function renderClassic(
       .font(fonts.bold)
       .fontSize(9)
       .fillColor(C.dark)
-      .text(receipt ? "Received from" : "Bill to", rightX, rightY, {
-        width: rightColW,
-      });
+      .text(
+        receipt ? "Received from" : (docu.recipientLabel ?? "Bill to"),
+        rightX,
+        rightY,
+        { width: rightColW },
+      );
     rightY = doc.y + 2;
     doc
       .font(fonts.regular)
@@ -355,10 +364,15 @@ export function renderClassic(
           .font(fonts.regular)
           .fontSize(9.5)
           .fillColor(C.dark)
-          .text(fmt(line.unitPrice, docu.currency), PRICE_X, rowY, {
-            width: PRICE_W,
-            align: "right",
-          });
+          .text(
+            fmt(line.unitPrice, docu.currency, line.unitPriceDecimals),
+            PRICE_X,
+            rowY,
+            {
+              width: PRICE_W,
+              align: "right",
+            },
+          );
         doc
           .font(fonts.bold)
           .fontSize(9.5)

@@ -8,6 +8,7 @@ import {
   Landmark,
   ChartColumn,
   Package,
+  ShoppingCart,
 } from "@lucide/svelte";
 import type { Component } from "svelte";
 import type { LeafPermission } from "$lib/permissions/catalog.js";
@@ -54,6 +55,13 @@ export const DEFAULT_NAV_ITEMS: NavItem[] = [
     href: "/invoices",
     Icon: Receipt,
     permission: "invoices.read",
+  },
+  {
+    id: "purchase-orders",
+    label: "Purchase Orders",
+    href: "/purchase-orders",
+    Icon: ShoppingCart,
+    permission: "purchaseOrders.read",
   },
   {
     id: "contacts",

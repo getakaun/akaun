@@ -32,6 +32,7 @@ import {
   recordIdsForSettlement,
 } from "../queries/settlements.js";
 import { emitSettlementChanged, type DeferredEmits } from "./ledger.js";
+import { purchasePaymentRefusal } from "../purchasing/queries.js";
 import { inVoidPair, VOIDED_RECORD_REASON } from "../queries/void-state.js";
 
 /**
@@ -99,6 +100,12 @@ export function createSettlements(
       .get()
   )
     return { ok: false, reason: VOIDED_RECORD_REASON };
+
+  const purchaseRefusal = purchasePaymentRefusal(
+    db,
+    allocations.map((allocation) => allocation.owedMovementId),
+  );
+  if (purchaseRefusal) return { ok: false, reason: purchaseRefusal };
 
   if (
     advanceAccountId === undefined &&

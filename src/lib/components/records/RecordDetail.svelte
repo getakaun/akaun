@@ -731,6 +731,22 @@
 			</section>
 		{/if}
 
+		{#if data.purchaseOrder}
+			{@const purchase = data.purchaseOrder}
+			<section class="detail-card">
+				<div class="detail-card-head"><span class="detail-card-title">Purchase order</span></div>
+				<button type="button" class="related-link ob-card"
+					onclick={() => goto(resolve('/(app)/purchase-orders/[id]', { id: String(purchase.id) }))}>
+					<span class="ob-icon"><FileText size={15} /></span>
+					<span class="ob-main">
+						<span class="ob-title">{purchase.number}</span>
+						<span class="ob-sub">{purchase.flagged ? 'Payment exception needs review' : purchase.charge ? 'Shipment charge' : 'Supplier bill'}</span>
+					</span>
+					<ChevronRight size={14} color="var(--muted-foreground)" />
+				</button>
+			</section>
+		{/if}
+
 		{#if fromInvoice && data.invoiceId !== null}
 			{@const invoiceId = data.invoiceId}
 			<section class="detail-card">

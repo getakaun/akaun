@@ -2,6 +2,7 @@ import { getQuotation, listQuotations } from "../queries/quotations.js";
 import { advanceEntry, customerAdvances } from "../queries/customer-advances.js";
 import { canIssueReceipt, getPaymentReceipt } from "../application/payment-receipts.js";
 import { depreciationRecordReason } from "../queries/depreciation.js";
+import { purchaseOrderForRecord } from "../purchasing/queries.js";
 import { recordRelations } from "../queries/reimbursements.js";
 import { readFixedAssets } from "../application/fixed-assets.js";
 import { assetRecordDeletionReason } from "../queries/fixed-assets.js";
@@ -133,6 +134,7 @@ export function loadRecordDetail(locals: App.Locals, id: number) {
     assetData,
     fixedAssetDeletionReason: assetRecordDeletionReason(db, id),
     record,
+    purchaseOrder: can(locals, "purchaseOrders.read") ? purchaseOrderForRecord(db, id) : null,
     reimbursementAmountCorrection: reimbursementAmountCorrectionAvailability(
       { db, locals },
       id,

@@ -106,7 +106,7 @@
 	// (FR-019, FR-020).
 
 	// Document numbering state — one shared template, applied to every type
-	const SEQ_TYPES: SequenceDocType[] = ['expense', 'income', 'payment', 'quotation', 'invoice', 'receipt'];
+	const SEQ_TYPES: SequenceDocType[] = ['expense', 'income', 'payment', 'quotation', 'invoice', 'receipt', 'purchaseOrder'];
 	const SEQ_LABELS: Record<SequenceDocType, string> = {
 		expense: 'Expense',
 		income: 'Income',
@@ -114,6 +114,7 @@
 		quotation: 'Quotation',
 		invoice: 'Invoice',
 		receipt: 'Payment receipt',
+		purchaseOrder: 'Purchase order',
 		payroll: 'Payslip'
 	};
 	const SEQ_CHIPS: { token: string; label: string }[] = [

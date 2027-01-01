@@ -1,5 +1,6 @@
 import {
   sqliteTable,
+  blob,
   text,
   integer,
   real,
@@ -14,6 +15,13 @@ import { sql } from "drizzle-orm";
 import type { ExpenseTaxSnapshot, TaxTreatment } from "$lib/expense-tax.js";
 import type { CapitalSchedule } from "$lib/capital-allowance.js";
 import type { TaxSourceSnapshot } from "$lib/tax-worksheet.js";
+import type {
+  BilledLine,
+  PurchaseDocument,
+  PurchaseDraft,
+  PurchaseOrderStatus,
+  ReceivingLine,
+} from "$lib/purchase-orders.js";
 import type { AssetSourceSnapshot } from "$lib/fixed-assets.js";
 import type {
   PayrollDraft,
@@ -413,6 +421,7 @@ export const SEQUENCE_DOCUMENT_TYPE = {
   invoice: 4,
   receipt: 5,
   payroll: 6,
+  purchaseOrder: 7,
 } as const;
 export type SequenceDocumentType = keyof typeof SEQUENCE_DOCUMENT_TYPE;
 export type SequenceDocumentTypeCode =
@@ -2059,3 +2068,118 @@ export const payrollHistory = sqliteTable("payroll_history", {
     .notNull()
     .default(sql`(datetime('now'))`),
 });
+
+export const purchaseOrders = sqliteTable(
+  "purchase_orders",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    supplierId: integer("supplier_id")
+      .notNull()
+      .references(() => contacts.id),
+    number: text("number").unique(),
+    status: text("status")
+      .$type<PurchaseOrderStatus>()
+      .notNull()
+      .default("draft"),
+    version: integer("version").notNull().default(1),
+    issuedRevision: integer("issued_revision"),
+    draft: text("draft", { mode: "json" }).$type<PurchaseDraft>(),
+    amendmentReason: text("amendment_reason"),
+    closeReason: text("close_reason"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [index("purchase_orders_supplier_idx").on(t.supplierId)],
+);
+
+export const purchaseOrderRevisions = sqliteTable(
+  "purchase_order_revisions",
+  {
+    orderId: integer("order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    revision: integer("revision").notNull(),
+    number: text("number").notNull().unique(),
+    document: text("document", { mode: "json" })
+      .$type<PurchaseDocument>()
+      .notNull(),
+    pdf: blob("pdf", { mode: "buffer" }).notNull(),
+    reason: text("reason"),
+    issuedAt: text("issued_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    sentAt: text("sent_at"),
+  },
+  (t) => [primaryKey({ columns: [t.orderId, t.revision] })],
+);
+
+export const purchaseReceipts = sqliteTable(
+  "purchase_receipts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderId: integer("order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    revision: integer("revision").notNull(),
+    date: text("date").notNull(),
+    shipment: text("shipment").notNull(),
+    notes: text("notes").notNull(),
+    lines: text("lines", { mode: "json" }).$type<ReceivingLine[]>().notNull(),
+    reversedAt: text("reversed_at"),
+    reversalReason: text("reversal_reason"),
+  },
+  (t) => [index("purchase_receipts_order_idx").on(t.orderId)],
+);
+
+export const purchaseBillLinks = sqliteTable(
+  "purchase_bill_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderId: integer("order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    recordId: integer("record_id")
+      .references(() => ledgerRecords.id, { onDelete: "set null" })
+      .unique(),
+    invoiceNumber: text("invoice_number").notNull(),
+    invoiceKey: text("invoice_key").notNull(),
+    lines: text("lines", { mode: "json" }).$type<BilledLine[]>().notNull(),
+    clearance: text("clearance", { mode: "json" }).$type<{
+      reason: string;
+      key: string;
+    }>(),
+  },
+  (t) => [index("purchase_bills_order_idx").on(t.orderId)],
+);
+
+export const purchaseEvidence = sqliteTable(
+  "purchase_evidence",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderId: integer("order_id")
+      .notNull()
+      .references(() => purchaseOrders.id, { onDelete: "cascade" }),
+    shipment: text("shipment").notNull(),
+    kind: text("kind").notNull(),
+    filename: text("filename").notNull(),
+    storageKey: text("storage_key").notNull().unique(),
+  },
+  (t) => [index("purchase_evidence_order_idx").on(t.orderId)],
+);
+
+export const purchaseShipmentCharges = sqliteTable(
+  "purchase_shipment_charges",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderId: integer("order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    recordId: integer("record_id")
+      .references(() => ledgerRecords.id, { onDelete: "set null" })
+      .unique(),
+    shipment: text("shipment").notNull(),
+    kind: text("kind").notNull(),
+  },
+  (t) => [index("purchase_shipment_charges_order_idx").on(t.orderId)],
+);

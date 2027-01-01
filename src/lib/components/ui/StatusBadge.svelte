@@ -57,6 +57,8 @@
     "not cleared": { label: "Unreconciled", tone: "" },
     // Quotation statuses (labels from QuotationStatusLabels in enums.ts)
     draft: { label: "Draft", tone: "" },
+    "purchase-cleared": { label: "Payment cleared", tone: "green" },
+    "purchase-issued": { label: "Issued", tone: "blue" },
     sent: { label: "Sent", tone: "blue" },
     accepted: { label: "Accepted", tone: "green" },
     declined: { label: "Declined", tone: "red" },

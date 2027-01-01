@@ -252,6 +252,36 @@ export const PERMISSION_CATALOG = {
       },
     },
   },
+  purchaseOrders: {
+    label: "Purchase Orders",
+    noun: "purchase orders",
+    description: "Supplier orders, deliveries, and bill matching.",
+    children: {
+      read: read("purchase orders"),
+      create: create("draft purchase orders"),
+      update: update("draft purchase orders and attachments"),
+      delete: remove("draft purchase orders"),
+      issue: {
+        label: "Issue and amend",
+        description: "Issue, amend, send and close purchase orders.",
+      },
+      receive: {
+        label: "Receive",
+        description: "Record and reverse goods receipts.",
+      },
+      match: {
+        label: "Match bills",
+        description: "Link supplier bills and document differences.",
+      },
+      clear: {
+        label: "Clear payment exceptions",
+        description: "Approve payment of a mismatched supplier bill.",
+        explicit: true,
+        sensitive: true,
+        delegable: false,
+      },
+    },
+  },
   quotations: {
     label: "Quotations",
     noun: "quotations",

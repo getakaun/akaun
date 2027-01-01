@@ -37,6 +37,7 @@ export const RECORD_TYPE_LABELS: Record<string, string> = {
   account: "Account",
   contact: "Contact",
   invoice: "Invoice",
+  purchase_order: "Purchase order",
   quotation: "Quotation",
   settlement: "Settlement",
   reconciliation: "Bank statement",

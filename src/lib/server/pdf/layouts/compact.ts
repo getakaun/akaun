@@ -52,7 +52,11 @@ export function renderCompact(
   let y = M * 0.7;
   const receipt = docu.receipt;
   const docNumber =
-    receipt?.number ?? docu.invoiceNumber ?? docu.quotationNumber ?? "";
+    receipt?.number ??
+    docu.invoiceNumber ??
+    docu.quotationNumber ??
+    docu.purchaseOrderNumber ??
+    "";
   const leftWidth = CW * (receipt ? 0.48 : 0.6);
   const rightWidth = receipt ? CW * 0.5 : CW;
   const headerRightX = M + CW - rightWidth;
@@ -104,6 +108,7 @@ export function renderCompact(
     `Issued ${fmtDate(docu.issueDate)}`,
     docu.dueDate &&
       `Due ${fmtDate(docu.dueDate)}${docu.isOverdue ? " (overdue)" : ""}`,
+    docu.deliveryDate && `Deliver by ${fmtDate(docu.deliveryDate)}`,
     docu.expiryDate && `Valid until ${fmtDate(docu.expiryDate)}`,
     docu.reference && `Ref ${cleanText(docu.reference)}`,
   ]
@@ -130,10 +135,12 @@ export function renderCompact(
       .font(fonts.bold)
       .fontSize(8)
       .fillColor(C.muted)
-      .text(receipt ? "RECEIVED FROM" : "BILL TO", M, y, {
-        continued: true,
-        characterSpacing: 0.5,
-      });
+      .text(
+        receipt ? "RECEIVED FROM" : (docu.recipientLabel?.toUpperCase() ?? "BILL TO"),
+        M,
+        y,
+        { continued: true, characterSpacing: 0.5 },
+      );
     doc
       .font(fonts.regular)
       .fontSize(9)
@@ -158,7 +165,7 @@ export function renderCompact(
   }
 
   // ── LINE ITEMS (tight rows, alternating tint instead of rules) ─────────
-  if (!receipt) {
+  const drawTableHeader = () => {
     doc.font(fonts.bold).fontSize(7).fillColor(C.muted);
     doc.text("DESCRIPTION", M, y, { width: DESC_W, characterSpacing: 0.4 });
     doc.text("QTY", QTY_X, y, {
@@ -177,6 +184,18 @@ export function renderCompact(
       characterSpacing: 0.4,
     });
     y += 12;
+  };
+  const fit = (height: number) => {
+    if (y + height <= doc.page.height - M * 0.7) return false;
+    doc.addPage();
+    doc.rect(0, 0, 6, doc.page.height).fill(theme.color);
+    y = M * 0.7;
+    return true;
+  };
+
+  if (!receipt) {
+    fit(30);
+    drawTableHeader();
   }
 
   const lines = receipt ? [] : docu.lines;
@@ -187,13 +206,17 @@ export function renderCompact(
       doc.heightOfString(cleanText(line.description), { width: DESC_W - 4 }) +
         4,
       doc.heightOfString(String(line.quantity), { width: QTY_W }) + 4,
-      doc.heightOfString(fmt(line.unitPrice, docu.currency), {
-        width: PRICE_W,
-      }) + 4,
+      doc.heightOfString(
+        fmt(line.unitPrice, docu.currency, line.unitPriceDecimals),
+        {
+          width: PRICE_W,
+        },
+      ) + 4,
       doc.heightOfString(fmt(line.lineTotal, docu.currency), {
         width: TOTAL_W - 4,
       }) + 4,
     );
+    if (fit(rowH + 12)) drawTableHeader();
     if (i % 2 === 1) doc.rect(M, y - 2, CW, rowH).fill("#f7f7f7");
     doc.font(fonts.regular).fontSize(9).fillColor(C.body);
     doc.text(cleanText(line.description), M + 4, y, { width: DESC_W - 4 });
@@ -201,10 +224,15 @@ export function renderCompact(
       width: QTY_W,
       align: "center",
     });
-    doc.text(fmt(line.unitPrice, docu.currency), PRICE_X, y, {
-      width: PRICE_W,
-      align: "right",
-    });
+    doc.text(
+      fmt(line.unitPrice, docu.currency, line.unitPriceDecimals),
+      PRICE_X,
+      y,
+      {
+        width: PRICE_W,
+        align: "right",
+      },
+    );
     doc.text(fmt(line.lineTotal, docu.currency), TOTAL_X, y, {
       width: TOTAL_W - 4,
       align: "right",
@@ -214,6 +242,7 @@ export function renderCompact(
   y += 6;
 
   // ── TOTALS (compact block, right-aligned) ──────────────────────────────
+  fit(66);
   const totalsW = PRICE_W + TOTAL_W + 30;
   const totalsX = M + CW - totalsW;
   if (!receipt) {
@@ -290,6 +319,7 @@ export function renderCompact(
 
   // ── NOTES / TERMS (small print, no rules) ──────────────────────────────
   if (docu.notes) {
+    fit(28);
     doc
       .font(fonts.bold)
       .fontSize(7)
@@ -303,6 +333,7 @@ export function renderCompact(
     y = doc.y + 8;
   }
   if (docu.terms) {
+    fit(28);
     doc
       .font(fonts.bold)
       .fontSize(7)

@@ -56,7 +56,7 @@ export default defineConfig({
 					{
 						// Cache Storage does not enforce HTTP no-store by itself.
 						// Keep payroll pages, data and documents online and session-gated.
-						urlPattern: ({ url }) => url.pathname === '/payroll' || url.pathname.startsWith('/payroll/') || url.pathname.startsWith('/api/payroll/'),
+						urlPattern: ({ url }) => url.pathname === '/settings/payroll' || url.pathname.startsWith('/settings/payroll/') || url.pathname === '/payroll' || url.pathname.startsWith('/payroll/') || url.pathname.startsWith('/api/payroll/'),
 						handler: 'NetworkOnly'
 					},
 					{

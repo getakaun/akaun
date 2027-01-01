@@ -1,6 +1,6 @@
 import { capitalTotals, type CapitalSchedule } from "./capital-allowance.js";
 import { taxDecimal } from "./tax-worksheet.js";
-import { taxJurisdictionLabel } from "./asset-tax-scheme.js";
+import { countryLabel } from "./countries.js";
 /** Fully labelled retained workings shared by CSV and print; never reads live assets. */
 export function capitalExportLines(
   schedule: CapitalSchedule,
@@ -11,7 +11,7 @@ export function capitalExportLines(
     n === null ? "Unreviewed" : taxDecimal(n);
   const lines: [string, string][] = [
     ["Calculation", `${schedule.currency}; scheme calculations`],
-    ["Tax jurisdiction", taxJurisdictionLabel(schedule.jurisdiction)],
+    ["Tax jurisdiction", countryLabel(schedule.jurisdiction)],
     ["Shared working-paper reference", schedule.evidence],
     ["Allowances available", amount(totals.allowanceMinor)],
     ["Allowances utilised", amount(totals.usedMinor)],

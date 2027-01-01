@@ -400,6 +400,20 @@
       "when": 1797894542598,
       "tag": "0056_payroll_lite",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1797936421885,
+      "tag": "0057_configurable_payroll_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1797951534000,
+      "tag": "0058_business_country",
+      "breakpoints": true
     }
   ]
 }

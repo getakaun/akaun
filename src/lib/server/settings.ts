@@ -6,11 +6,15 @@ import {
   quotations,
   invoices,
   contacts,
+  payrollDocuments,
+  taxWorksheetRevisions,
 } from "./db/schema.js";
 
 export const SETTING_KEYS = {
-  // Explicit tax country for new worksheets; independent of book currency.
-  taxJurisdiction: "tax.jurisdiction",
+  // The business country (ISO 3166-1 alpha-2), set in Settings → General. Tax
+  // worksheets default to it and payroll picks its statutory rules from it.
+  // Independent of the book currency. Locked by `isCountryLocked`.
+  companyCountry: "company.country",
   // Inclusive book-wide accounting lock; empty or absent means no closed months.
   accountingClosedThrough: "accounting.closedThrough",
   // Which account new records pre-select as the one that paid or received
@@ -103,6 +107,39 @@ export function hasAnyDocuments(
         .from(table)
         .get()?.n ?? 0) > 0,
   );
+}
+
+/** The business country, or null while it has not been chosen. */
+export function getCompanyCountry(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: BunSQLiteDatabase<any>,
+): string | null {
+  return getSetting(db, SETTING_KEYS.companyCountry) || null;
+}
+
+// The country locks like the currency: once a payslip was approved under a
+// country's statutory rules, or a tax worksheet was finalised, changing it would
+// leave that history under rules the book no longer claims. A voided payslip
+// still counts — its rows exist. While no country is set there is nothing to
+// lock, so an existing book can always choose one once.
+export function isCountryLocked(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: BunSQLiteDatabase<any>,
+): boolean {
+  if (!getCompanyCountry(db)) return false;
+  const statutoryPayslip = db
+    .select({ id: payrollDocuments.id })
+    .from(payrollDocuments)
+    .where(sql`json_extract(${payrollDocuments.snapshot}, '$.statutory') IS NOT NULL`)
+    .limit(1)
+    .get();
+  if (statutoryPayslip) return true;
+  return !!db
+    .select({ id: taxWorksheetRevisions.id })
+    .from(taxWorksheetRevisions)
+    .where(eq(taxWorksheetRevisions.status, "finalised"))
+    .limit(1)
+    .get();
 }
 
 /** A stale or cleared default never silently selects a different recipient. */

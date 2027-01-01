@@ -4,6 +4,7 @@ import {
   payrollControls,
   payrollDocuments,
   payrollMappings,
+  payrollItems,
   payrollObligations,
   payrollPaymentRecords,
   ledgerMovements,
@@ -122,7 +123,15 @@ export function payrollAccountReferenced(db: LedgerDb, id: number): boolean {
             eq(payrollMappings.liabilityAccountId, id),
           ),
         )
-        .get())
+        .get() ||
+      (!!db.get(
+        sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payroll_items'`,
+      ) &&
+        !!db
+          .select({ id: payrollItems.id })
+          .from(payrollItems)
+          .where(eq(payrollItems.expenseAccountId, id))
+          .get()))
   );
 }
 export function assertPayrollSettlementWritable(

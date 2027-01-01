@@ -17,7 +17,7 @@ import type { TaxSourceSnapshot } from "$lib/tax-worksheet.js";
 import type { AssetSourceSnapshot } from "$lib/fixed-assets.js";
 import type {
   PayrollDraft,
-  PayrollKind,
+  PayItemType,
   PayrollSnapshot,
 } from "$lib/payroll.js";
 
@@ -1937,10 +1937,11 @@ export const payrollControls = sqliteTable("payroll_controls", {
   accountId: integer("account_id")
     .primaryKey()
     .references(() => accounts.id, { onDelete: "restrict" }),
-  kind: text("kind").notNull().$type<PayrollKind>(),
+  kind: text("kind").notNull(),
 });
 export const payrollMappings = sqliteTable("payroll_mappings", {
-  kind: text("kind").primaryKey().$type<PayrollKind>(),
+  kind: text("kind").primaryKey(),
+  label: text("label").notNull().default(""),
   expenseAccountId: integer("expense_account_id").references(
     () => accounts.id,
     { onDelete: "restrict" },
@@ -1949,6 +1950,22 @@ export const payrollMappings = sqliteTable("payroll_mappings", {
     .notNull()
     .references(() => payrollControls.accountId, { onDelete: "restrict" }),
   payeeContactId: integer("payee_contact_id").references(() => contacts.id, {
+    onDelete: "restrict",
+  }),
+});
+export const payrollItems = sqliteTable("payroll_items", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  type: text("type").notNull().$type<PayItemType>(),
+  requiredReview: integer("required_review", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  expenseAccountId: integer("expense_account_id").references(
+    () => accounts.id,
+    { onDelete: "restrict" },
+  ),
+  remittanceKey: text("remittance_key").references(() => payrollMappings.kind, {
     onDelete: "restrict",
   }),
 });
@@ -2004,7 +2021,7 @@ export const payrollObligations = sqliteTable(
     accountId: integer("account_id")
       .notNull()
       .references(() => payrollControls.accountId, { onDelete: "restrict" }),
-    kind: text("kind").notNull().$type<PayrollKind>(),
+    kind: text("kind").notNull(),
     payeeContactId: integer("payee_contact_id")
       .notNull()
       .references(() => contacts.id, { onDelete: "restrict" }),

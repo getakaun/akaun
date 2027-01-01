@@ -45,8 +45,9 @@ depreciation when appropriate. Neither action records an asset disposal.
 
 ## Annual worksheets and asset deductions
 
-In Tax, choose the YA and accounting dates explicitly. Settings → Tax holds the
-jurisdiction and versioned custom schemes. Jurisdiction is independent of currency.
+In Tax, choose the YA and accounting dates explicitly. New worksheets use the business
+country from Settings → General as their jurisdiction; Settings → Tax holds the versioned
+custom schemes. Jurisdiction is independent of currency.
 Selecting a country does not provide a certified national tax computation.
 
 Choose a scheme for each claimed asset and confirm qualifying cost, business use

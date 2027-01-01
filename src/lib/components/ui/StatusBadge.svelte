@@ -11,6 +11,8 @@
    */
   let { status }: { status: string } = $props();
   const byLabel: Record<string, Tone> = {
+    "payroll-review": { label: "Review required", tone: "amber" },
+    "payroll-balanced": { label: "Balanced", tone: "green" },
     "tax-draft": { label: "Draft", tone: "gray" },
     "tax-reviewed": { label: "Reviewed", tone: "blue" },
     "tax-finalised": { label: "Finalised", tone: "green" },

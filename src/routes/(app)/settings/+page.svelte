@@ -15,6 +15,7 @@
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import { toast } from 'svelte-sonner';
 	import { CURRENCIES } from '$lib/currency.js';
+	import { COUNTRIES, countryLabel } from '$lib/countries.js';
 	import { useIsMobile } from '$lib/hooks/useIsMobile.svelte.js';
 	import { flip } from 'svelte/animate';
 	import { draggable, droppable } from '@thisux/sveltednd';
@@ -70,6 +71,10 @@
 	// and its preview, and drops them when this goes back to 'none'.
 	let logoChange = $state<'none' | 'replace' | 'remove'>('none');
 	let letterheadChange = $state<'none' | 'replace' | 'remove'>('none');
+
+	// The business country tax and payroll follow. Empty until chosen.
+	// svelte-ignore state_referenced_locally
+	let country = $state(data.country ?? '');
 
 	// Currency settings state
 	// svelte-ignore state_referenced_locally
@@ -1128,6 +1133,7 @@
 				reimbursementPayee = String(data.reimbursementDefaultPayeeContactId ?? '');
 			}
 			if (action === 'saveGeneral') {
+				country = data.country ?? '';
 				mainCur = data.currency;
 				defaultAccount = String(data.ledgerDefaultAccountId ?? '');
 			}
@@ -1173,6 +1179,7 @@
 	);
 
 	const isDirty = $derived(
+		country !== (data.country ?? '') ||
 		mainCur !== data.currency ||
 		defaultAccount !== String(data.ledgerDefaultAccountId ?? '') ||
 		reimbursementPayee !== String(data.reimbursementDefaultPayeeContactId ?? '') ||
@@ -1196,6 +1203,7 @@
 
 	function resetAllUnsaved() {
 		reimbursementPayee = String(data.reimbursementDefaultPayeeContactId ?? '');
+		country = data.country ?? '';
 		mainCur = data.currency;
 		defaultAccount = String(data.ledgerDefaultAccountId ?? '');
 		seqTemplate = data.sequenceTemplate;
@@ -1299,17 +1307,40 @@
 				<div class="set-section">
 					<div class="set-section-head">
 						<h2 class="set-section-title">General</h2>
-						<p class="set-section-sub">Currency, accounts and document numbering</p>
+						<p class="set-section-sub">Country, currency, accounts and document numbering</p>
 					</div>
 					<form method="POST" action="?/saveGeneral" use:enhance={() => ({ update }) => update({ reset: false })}>
+						{#if !data.countryLocked}
+							<input type="hidden" name="country" value={country} />
+						{/if}
 						{#if !data.currencyLocked}
 							<input type="hidden" name="currencyCode" value={mainCur} />
 						{/if}
 						{#if data.moneyAccounts.length > 1}
 							<input type="hidden" name="defaultAccountId" value={defaultAccount} />
 						{/if}
-						<p class="set-subsection-label">Display</p>
+						<p class="set-subsection-label">Business</p>
 						<div class="set-rows">
+							<div class="set-row">
+								<div>
+									<div class="set-row-label">Business country</div>
+									<div class="set-row-value" style="font-size:12px; margin-top:2px;">Sets which tax and payroll rules apply.</div>
+								</div>
+								{#if data.countryLocked}
+									<div class="set-input-right" style="display:flex; align-items:center; gap:6px; color:var(--muted-foreground);">
+										{countryLabel(country)} <Lock size={12} />
+									</div>
+								{:else}
+									<Select.Root type="single" name="countryDisplay" bind:value={country}>
+										<Select.Trigger class="set-input-right set-input-wide">{country ? countryLabel(country) : 'Choose a country'}</Select.Trigger>
+										<Select.Content>
+											{#each COUNTRIES as c (c.code)}
+												<Select.Item value={c.code} label={c.label} />
+											{/each}
+										</Select.Content>
+									</Select.Root>
+								{/if}
+							</div>
 							<div class="set-row">
 								<div>
 									<div class="set-row-label">Currency</div>
@@ -1368,10 +1399,18 @@
 									>
 							</div>
 						</div>
+						{#if data.countryLocked}
+							<p class="set-row-value" style="font-size:12px; display:flex; align-items:center; gap:4px; margin-top:6px; margin-bottom:0;">
+								Country is locked once a payslip with statutory rules is approved or a tax worksheet is finalised.
+							</p>
+						{/if}
 						{#if data.currencyLocked}
 							<p class="set-row-value" style="font-size:12px; display:flex; align-items:center; gap:4px; margin-top:6px; margin-bottom:0;">
 								Currency is locked once transactions exist — changing it would silently corrupt historical amounts.
 							</p>
+						{/if}
+						{#if form?.error}
+							<p role="alert" class="set-hint" style="color:var(--red);">{form.error}</p>
 						{/if}
 						<Button type="submit" class="mt-4">Save</Button>
 					</form>

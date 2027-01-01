@@ -218,7 +218,7 @@ describe("worksheet-level draft and completion", () => {
   });
   it("saves scheme choices and utilisation together, then automatically updates brought-forward balances after an amendment", () => {
     printer();
-    setSetting(db, SETTING_KEYS.taxJurisdiction, "MY");
+    setSetting(db, SETTING_KEYS.companyCountry, "MY");
     const scheme = value(
       saveAssetTaxScheme(ctx(), {
         familyKey: key(),
@@ -291,12 +291,12 @@ describe("worksheet-level draft and completion", () => {
     expect(prior.capital.totals!.usedMinor).toBe(50000);
     expect(financial()).toBe(before);
     const frozenCsv = toCsv(taxWorksheetCsv(read(prior.worksheet.id, false)));
-    setSetting(db, SETTING_KEYS.taxJurisdiction, "GB");
+    setSetting(db, SETTING_KEYS.companyCountry, "GB");
     const foreign = create(2099);
     expect(foreign.capital.rollover).toBeNull();
     expect(foreign.capital.schedule!.jurisdiction).toBe("GB");
     expect(foreign.capital.schedule!.rows[0].openingResidualMinor).toBeNull();
-    setSetting(db, SETTING_KEYS.taxJurisdiction, "MY");
+    setSetting(db, SETTING_KEYS.companyCountry, "MY");
     let next = create(2026);
     expect(next.capital.autoPrepared).toBe(true);
     expect(next.capital.schedule!.rows[0].openingResidualMinor).toBe(151734);

@@ -12,11 +12,12 @@ export const load: PageServerLoad = ({ locals }) => {
   const taxSettings = readTaxSettings({ db, locals });
   if (!taxSettings.ok) throw error(403, taxSettings.reason);
   return {
-    jurisdiction: taxSettings.value.jurisdiction,
+    country: taxSettings.value.country,
     schemes: result.value,
     canManage: can(locals, "tax.update"),
     canSeeSettings: can(locals, "settings.read"),
     canSeeBooks: can(locals, "reports.read"),
     canManageSettings: can(locals, "settings.manage"),
+    canManageUsers: can(locals, "users.manage"),
   };
 };

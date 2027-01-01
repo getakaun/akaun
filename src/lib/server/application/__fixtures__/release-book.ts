@@ -104,7 +104,7 @@ export function releaseBook(path = ":memory:", onQuery?: () => void) {
     ])
     .run();
   setSetting(db, SETTING_KEYS.currencyCode, "MYR");
-  setSetting(db, SETTING_KEYS.taxJurisdiction, "MY");
+  setSetting(db, SETTING_KEYS.companyCountry, "MY");
   function asset(mode: "review" | "auto" = "review") {
     const record = resultValue(
       createRecord(ctx, {

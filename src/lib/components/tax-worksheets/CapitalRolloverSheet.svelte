@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import TaxWorkingsDrawer from "./TaxWorkingsDrawer.svelte";
-  import { taxJurisdictionLabel } from "$lib/asset-tax-scheme.js";
+  import { countryLabel } from "$lib/countries.js";
   import type { TaxWorksheetDetail as Detail } from "$lib/server/queries/tax-worksheets.js";
   let {
     detail,
@@ -63,7 +63,7 @@
     year {initial.capital.rollover?.predecessor?.ya}.
   </p>
   <p class="field-hint">
-    {taxJurisdictionLabel(initial.capital.rollover?.jurisdiction)} · {initial
+    {countryLabel(initial.capital.rollover?.jurisdiction)} · {initial
       .capital.rollover?.currency}. Review the asset deductions in the worksheet
     before finalising.
   </p>

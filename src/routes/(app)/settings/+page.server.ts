@@ -13,7 +13,10 @@ import {
   SETTING_KEYS,
   hasAnyDocuments,
   defaultReimbursementPayeeId,
+  getCompanyCountry,
+  isCountryLocked,
 } from "$lib/server/settings.js";
+import { countrySchema, isKnownCountry } from "$lib/countries.js";
 import {
   LAYOUT_CATALOG,
   DEFAULT_LAYOUT_KEY,
@@ -225,6 +228,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const currency = getSetting(db, SETTING_KEYS.currencyCode) ?? "USD";
   const locked = hasAnyDocuments(db);
   const currencyLocked = locked;
+  const country = getCompanyCountry(db);
+  const countryLocked = isCountryLocked(db);
   const sequenceTemplateLocked = locked;
 
   const autoImportParallelTasks = parseInt(
@@ -311,6 +316,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     canSeeBooks,
     upgrade,
     sequenceTemplate,
+    country,
+    countryLocked,
     currency,
     currencyLocked,
     sequenceTemplateLocked,
@@ -338,9 +345,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 // The keys each form may write, read before and after a save for the audit log.
 const GENERAL_KEYS = [
+  SETTING_KEYS.companyCountry,
   SETTING_KEYS.ledgerDefaultAccountId,
   SETTING_KEYS.currencyCode,
 ];
+
+const COUNTRY_LOCKED =
+  "Country is locked once a payslip with statutory rules is approved or a tax worksheet is finalised.";
 const COMPANY_KEYS = [
   SETTING_KEYS.companyName,
   SETTING_KEYS.companyAddress,
@@ -391,6 +402,30 @@ export const actions: Actions = {
       .trim()
       .toUpperCase();
 
+    // The business country tax and payroll follow. Decided before any write,
+    // so a refusal leaves the whole form unsaved. The browser leaves the field
+    // out while it is locked. Once set it can be changed (until locked) but
+    // never cleared: tax and payroll would then have no country to follow.
+    let nextCountry: string | null = null;
+    const countryField = data.get("country");
+    if (countryField !== null) {
+      const requested = String(countryField).trim().toUpperCase();
+      const stored = getCompanyCountry(db);
+      if (requested !== (stored ?? "")) {
+        if (!requested) {
+          return fail(400, { error: "Choose a business country." });
+        }
+        if (isCountryLocked(db)) {
+          return fail(400, { error: COUNTRY_LOCKED });
+        }
+        const parsed = countrySchema.safeParse(requested);
+        if (!parsed.success || !isKnownCountry(parsed.data)) {
+          return fail(400, { error: "Choose a country from the list." });
+        }
+        nextCountry = parsed.data;
+      }
+    }
+
     // Which account a new expense or income starts with (FR-011). Only sent
     // by the browser when there is more than one to choose between.
     const chosenAccount = String(data.get("defaultAccountId") ?? "").trim();
@@ -413,6 +448,8 @@ export const actions: Actions = {
       }
       setSetting(db, SETTING_KEYS.ledgerDefaultAccountId, String(parsed.data));
     }
+
+    if (nextCountry) setSetting(db, SETTING_KEYS.companyCountry, nextCountry);
 
     if (code) {
       const currentCode = getSetting(db, SETTING_KEYS.currencyCode) ?? "USD";
